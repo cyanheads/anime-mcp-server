@@ -18,6 +18,9 @@ vitest.config.ts
 /tests/
 /changelog/
 /coverage/
+/.tsbuildinfo*
+/.vitest/
+/node_modules/.vitest-cache/
 /.github/
 /.vscode/
 /.claude-plugin/
