@@ -14,7 +14,7 @@ import {
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
 import { normalizeAniListDescription } from './normalize-description.js';
-import { toPageDepthError } from './pagination.js';
+import { STAFF_PAGE_SIZE, toPageDepthError } from './pagination.js';
 import type {
   AiringSchedule,
   CharacterEdge,
@@ -238,10 +238,19 @@ export async function getMediaById(
   id: number,
   includeAdult = false,
   signal?: AbortSignal,
+  staffPage?: number,
 ): Promise<MediaDetail | null> {
+  const staffSelection =
+    staffPage === undefined
+      ? ''
+      : `
+    staff(page: $staffPage, perPage: ${STAFF_PAGE_SIZE}, sort: [RELEVANCE]) {
+      pageInfo { hasNextPage }
+      edges { role node { id name { full native } } }
+    }`;
   const gql = `
-    query GetMedia($id: Int, $isAdult: Boolean) {
-      Media(id: $id, isAdult: $isAdult) { ${MEDIA_DETAIL_FRAGMENT} }
+    query GetMedia($id: Int, $isAdult: Boolean${staffPage === undefined ? '' : ', $staffPage: Int!'}) {
+      Media(id: $id, isAdult: $isAdult) { ${MEDIA_DETAIL_FRAGMENT} ${staffSelection} }
     }
   `;
 
@@ -251,6 +260,7 @@ export async function getMediaById(
       {
         id,
         isAdult: includeAdult ? undefined : false,
+        staffPage,
       },
       signal,
     );
@@ -509,14 +519,42 @@ export function getCharacterById(
   return lookupCharacter(id, page, perPage, signal);
 }
 
-/** Find AniList staff by name or exact ID, paging their voice acting roles. */
+const optionalText = z.string().nullish();
+const productionPage = z.object({
+  pageInfo: z.object({ hasNextPage: z.boolean() }),
+  edges: z.array(
+    z.object({
+      staffRole: optionalText,
+      node: z.object({
+        id: z.number().int().positive(),
+        format: optionalText,
+        title: z.object({ romaji: optionalText }).nullish(),
+        isAdult: z.boolean(),
+      }),
+    }),
+  ),
+});
+
+type CreditType = 'voice' | 'production';
+type Staff =
+  | StaffWithRoles
+  | (Omit<StaffWithRoles, 'characterMedia'> & {
+      staffMedia: z.infer<typeof productionPage> | null;
+    });
+
+/** Select one connection to keep unrelated credits out of paging and adult filtering. */
 async function lookupStaff(
   selector: string | number,
   page = 1,
   perPage = 10,
   signal?: AbortSignal,
-): Promise<StaffWithRoles | null> {
+  creditType: CreditType = 'voice',
+): Promise<Staff | null> {
   const byId = typeof selector === 'number';
+  const production = creditType === 'production';
+  const edge = production
+    ? 'staffRole node { id format isAdult title { romaji } }'
+    : `characterRole node { ${MEDIA_NODE_FRAGMENT} } characters { id name { full native } }`;
   const gql = `
     query ${byId ? 'GetStaff($id: Int!' : 'SearchStaff($search: String!'}, $page: Int, $perPage: Int) {
       Staff(${byId ? 'id: $id' : 'search: $search'}) {
@@ -526,20 +564,17 @@ async function lookupStaff(
         image { large medium }
         description(asHtml: false)
         siteUrl
-        characterMedia(page: $page, perPage: $perPage, sort: [POPULARITY_DESC]) {
+        primaryOccupations
+        ${production ? 'staffMedia' : 'characterMedia'}(page: $page, perPage: $perPage, sort: [POPULARITY_DESC]) {
           pageInfo { hasNextPage currentPage }
-          edges {
-            characterRole
-            node { ${MEDIA_NODE_FRAGMENT} }
-            characters { id name { full native } }
-          }
+          edges { ${edge} }
         }
       }
     }
   `;
 
   try {
-    const data = await query<{ Staff: StaffWithRoles | null }>(
+    const data = await query<{ Staff: Staff | null }>(
       gql,
       {
         ...(byId ? { id: selector } : { search: selector }),
@@ -548,36 +583,44 @@ async function lookupStaff(
       },
       signal,
     );
-    return data.Staff
-      ? { ...data.Staff, description: normalizeAniListDescription(data.Staff.description) }
-      : null;
+    if (!data.Staff) return null;
+    const staff = {
+      ...data.Staff,
+      description: normalizeAniListDescription(data.Staff.description ?? null),
+    };
+    if (!production) return staff;
+    const pageResult = productionPage.safeParse(
+      'staffMedia' in staff ? staff.staffMedia : undefined,
+    );
+    return { ...staff, staffMedia: pageResult.success ? pageResult.data : null };
   } catch (err) {
     if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) return null;
     throw err;
   }
 }
 
-/** Use AniList's singleton name match and page its voice roles. */
+/** Use AniList's singleton name match and page its selected credits. */
 export function searchStaff(
   name: string,
   page?: number,
   perPage?: number,
   signal?: AbortSignal,
-): Promise<StaffWithRoles | null> {
-  return lookupStaff(name, page, perPage, signal);
+  creditType?: CreditType,
+): Promise<Staff | null> {
+  return lookupStaff(name, page, perPage, signal, creditType);
 }
 
-/** Get the exact staff member and a page of voice roles. */
+/** Get the exact staff member and a page of selected credits. */
 export function getStaffById(
   id: number,
   page?: number,
   perPage?: number,
   signal?: AbortSignal,
-): Promise<StaffWithRoles | null> {
-  return lookupStaff(id, page, perPage, signal);
+  creditType?: CreditType,
+): Promise<Staff | null> {
+  return lookupStaff(id, page, perPage, signal, creditType);
 }
 
-const optionalText = z.string().nullish();
 const suggestionPageSchema = z.object({
   Page: z.object({
     pageInfo: z.object({ hasNextPage: z.boolean() }),
@@ -622,8 +665,14 @@ async function searchPersonSuggestions(
   name: string,
   perPage: number,
   signal?: AbortSignal,
+  creditType: CreditType = 'voice',
 ): Promise<PersonSuggestions> {
-  const connection = field === 'characters' ? 'media' : 'characterMedia';
+  const connection =
+    field === 'characters'
+      ? 'media'
+      : creditType === 'production'
+        ? 'staffMedia'
+        : 'characterMedia';
   const gql = `
     query PersonSuggestions($search: String!, $perPage: Int!) {
       Page(page: 1, perPage: $perPage) {
@@ -687,8 +736,9 @@ export function searchStaffSuggestions(
   name: string,
   perPage: number,
   signal?: AbortSignal,
+  creditType?: CreditType,
 ): Promise<PersonSuggestions> {
-  return searchPersonSuggestions('staff', name, perPage, signal);
+  return searchPersonSuggestions('staff', name, perPage, signal, creditType);
 }
 
 const catalogSchema = z.object({

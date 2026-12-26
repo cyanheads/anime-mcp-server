@@ -12,8 +12,21 @@ import {
   escapeMarkdownInline as text,
 } from '@cyanheads/mcp-ts-core/utils';
 import * as anilist from '@/services/anilist/anilist-service.js';
+import {
+  nextPageOutOfReach,
+  PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
+} from '@/services/anilist/pagination.js';
 import type { PersonSuggestions } from '@/services/anilist/types.js';
+import { countLimit } from '../count-limit.js';
 import { fullTextJson, headingText } from '../render-text.js';
+
+const pageSize = countLimit(
+  'anime_find_characters',
+  'per_page',
+  25,
+  'Results per page. Defaults to 10.',
+);
 
 const STAFF_LANGUAGE_VALUES = [
   'JAPANESE',
@@ -68,11 +81,10 @@ async function personSuggestions(
   };
 }
 
+/** Cast, character appearances and staff credits with independent name suggestions. */
 export const animeFindCharacters = tool('anime_find_characters', {
   description:
-    'Characters and voice actors for a title, or look up a character or voice actor by ID or name. ' +
-    'Send exactly one of id (media ID), character_id, character_name, voice_actor_id, or voice_actor_name. ' +
-    'Returns characters with their role, voice actors by language, and cross-links to other media.',
+    'Find a title’s cast, a character’s appearances, or a staff member’s voice or production credits. Send exactly one of id (media ID), character_id, character_name, voice_actor_id, or voice_actor_name.',
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   input: z.object({
@@ -102,14 +114,20 @@ export const animeFindCharacters = tool('anime_find_characters', {
     voice_actor_id: aniListId
       .optional()
       .describe(
-        'Exact AniList staff ID from voice_actors[].va_id. Returns voice roles across anime.',
+        'Exact AniList staff ID from voice_actors[].va_id or anime_get_media staff[].staff_id.',
       ),
     voice_actor_name: z
       .string()
       .max(200)
       .optional()
+      .describe('Voice actor or production staff name. Trimmed, blank counts as absent.'),
+    credit_type: z
+      .enum(['voice', 'production'])
+      .describe('Staff credit type.')
+      .or(z.literal(''))
+      .optional()
       .describe(
-        'Voice actor/staff name to search for. Returns their roles across anime. Trimmed; blank counts as absent.',
+        'Only with voice_actor_id or voice_actor_name. Defaults to voice. Use production for directing, writing, music and other staff credits across anime and manga.',
       ),
     language: z
       .enum(STAFF_LANGUAGE_VALUES)
@@ -125,13 +143,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
       .min(1)
       .default(1)
       .describe('1-based page number for character/role results.'),
-    per_page: z
-      .number()
-      .int()
-      .min(1)
-      .max(25)
-      .default(10)
-      .describe('Results per page. Defaults to 10; maximum 25.'),
+    per_page: pageSize.withDefault(10),
     include_adult: z.boolean().default(false).describe('Include titles AniList marks as adult.'),
   }),
 
@@ -155,7 +167,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
     notice: z
       .string()
       .optional()
-      .describe('Next-page guidance for a capped cast list or a count of omitted adult credits.'),
+      .describe('Page size adjustments, next-page guidance or a count of omitted adult credits.'),
   },
 
   output: z.object({
@@ -168,7 +180,11 @@ export const animeFindCharacters = tool('anime_find_characters', {
       .int()
       .nullable()
       .describe('AniList media ID used for the cast lookup, or null for a person lookup.'),
-    has_next_page: z.boolean().describe('Whether more results are available on the next page.'),
+    has_next_page: z
+      .boolean()
+      .describe(
+        'Whether AniList reports another page before local adult filtering. The 5,000-entry limit still applies.',
+      ),
     character_description: z
       .string()
       .nullable()
@@ -216,7 +232,11 @@ export const animeFindCharacters = tool('anime_find_characters', {
               .string()
               .nullable()
               .describe('Native script character name, or null.'),
-            role: z.string().describe('Role in the media: MAIN, SUPPORTING, or BACKGROUND.'),
+            role: z
+              .string()
+              .describe(
+                'MAIN, SUPPORTING or BACKGROUND for an appearance. UNKNOWN on an identity-only row with no visible appearance on this page.',
+              ),
             character_image_url: z.string().nullable().describe('Character image URL, or null.'),
             character_site_url: z
               .string()
@@ -272,8 +292,28 @@ export const animeFindCharacters = tool('anime_find_characters', {
     voice_actor: z
       .object({
         va_id: z.number().int().describe('AniList staff ID.'),
-        va_name: z.string().nullable().describe('Voice actor full name.'),
-        va_name_native: z.string().nullable().describe('Native script VA name, or null.'),
+        va_name: z.string().nullable().describe('Staff member’s full name.'),
+        va_name_native: z.string().nullable().describe('Native script name, or null.'),
+        primary_occupations: z
+          .array(z.string().nullable().describe('Occupation, if known.'))
+          .nullable()
+          .describe('Primary occupations on the selected staff profile, or null if unavailable.'),
+        production_credits: z
+          .array(
+            z
+              .object({
+                media_id: z.number().int().describe('AniList media ID.'),
+                media_title: z.string().nullable().describe('Romanized media title.'),
+                media_format: z.string().nullable().describe('Media format.'),
+                is_adult: z.boolean().describe('Whether AniList marks this title as adult.'),
+                staff_role: z.string().nullable().describe('Production role, or null if unknown.'),
+              })
+              .describe('One production credit.'),
+          )
+          .optional()
+          .describe(
+            'Present only for production. A title can appear once per role, in AniList popularity order.',
+          ),
         language: z.string().nullable().describe('Primary voice acting language.'),
         description: z
           .string()
@@ -294,10 +334,10 @@ export const animeFindCharacters = tool('anime_find_characters', {
               })
               .describe('A media role entry for this voice actor.'),
           )
-          .describe('Media roles for this voice actor.'),
+          .describe('Voice roles only. Empty when production credits were requested instead.'),
       })
       .nullable()
-      .describe('Voice actor detail (populated in by_voice_actor mode only, null otherwise).'),
+      .describe('Selected staff member in by_voice_actor mode, null otherwise.'),
   }),
 
   errors: [
@@ -330,9 +370,22 @@ export const animeFindCharacters = tool('anime_find_characters', {
     {
       reason: 'conflicting_inputs',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Multiple lookup identifiers are supplied, or language is supplied without id',
+      when: 'Multiple identifiers or a filter incompatible with the selected lookup',
       recovery:
-        'Send exactly one of id, character_id, character_name, voice_actor_id, or voice_actor_name, and use language only with id.',
+        'Send one identifier. Use language only with id and credit_type only with voice_actor_id or voice_actor_name.',
+    },
+    {
+      reason: 'credits_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'AniList does not provide a usable staff credit page or continuation',
+      recovery: 'Retry the same staff lookup later.',
+    },
+    {
+      reason: 'page_depth_exceeded',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The requested page extends past the first 5,000 entries',
+      recovery: PAGE_DEPTH_RECOVERY,
+      thrownBy: 'service',
     },
   ],
 
@@ -362,7 +415,16 @@ export const animeFindCharacters = tool('anime_find_characters', {
       );
     }
 
+    if (input.credit_type && staffSelector === undefined && identifiers.length > 0) {
+      throw ctx.fail(
+        'conflicting_inputs',
+        'credit_type requires voice_actor_id or voice_actor_name',
+      );
+    }
     ctx.signal.throwIfAborted();
+    const notices: string[] = [];
+    const perPage = pageSize.apply(input.per_page, ctx, notices);
+    const atLimit = nextPageOutOfReach({ page: input.page, perPage, hasNextPage: true });
     if (input.id !== undefined) {
       ctx.log.info('Fetching characters by media ID', { id: input.id });
 
@@ -370,7 +432,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
         mediaId: input.id,
         language: input.language || undefined,
         page: input.page,
-        perPage: input.per_page,
+        perPage,
         signal: ctx.signal,
       });
       ctx.signal.throwIfAborted();
@@ -385,11 +447,18 @@ export const animeFindCharacters = tool('anime_find_characters', {
       }
 
       if (result.hasNextPage) {
+        notices.push(
+          atLimit
+            ? PAGE_DEPTH_EDGE_NOTICE
+            : `More characters are available. Call anime_find_characters with page ${input.page + 1} and the same id, per_page, language, and include_adult values to continue.`,
+        );
         ctx.enrich.truncated({
           shown: result.characters.length,
-          cap: input.per_page,
-          guidance: `More characters are available. Call anime_find_characters with page ${input.page + 1} and the same id, per_page, language, and include_adult values to continue.`,
+          cap: perPage,
+          guidance: notices.join(' '),
         });
+      } else if (notices.length) {
+        ctx.enrich.notice(notices.join(' '));
       }
 
       return {
@@ -421,13 +490,8 @@ export const animeFindCharacters = tool('anime_find_characters', {
     if (characterSelector !== undefined) {
       const character =
         typeof characterSelector === 'string'
-          ? await anilist.searchCharacter(characterSelector, input.page, input.per_page, ctx.signal)
-          : await anilist.getCharacterById(
-              characterSelector,
-              input.page,
-              input.per_page,
-              ctx.signal,
-            );
+          ? await anilist.searchCharacter(characterSelector, input.page, perPage, ctx.signal)
+          : await anilist.getCharacterById(characterSelector, input.page, perPage, ctx.signal);
       ctx.signal.throwIfAborted();
 
       if (!character) {
@@ -440,7 +504,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
       }
       const suggestions = characterName
         ? await personSuggestions(
-            () => anilist.searchCharacterSuggestions(characterName, input.per_page, ctx.signal),
+            () => anilist.searchCharacterSuggestions(characterName, perPage, ctx.signal),
             character.id,
             input.include_adult,
             ctx.signal,
@@ -453,11 +517,13 @@ export const animeFindCharacters = tool('anime_find_characters', {
         ? character.media.edges
         : character.media.edges.filter(({ node }) => !node.isAdult);
       const hidden = character.media.edges.length - edges.length;
+      if (character.media.pageInfo.hasNextPage && atLimit) notices.push(PAGE_DEPTH_EDGE_NOTICE);
       if (hidden > 0) {
-        ctx.enrich.notice(
+        notices.push(
           `Omitted ${hidden} adult media ${hidden === 1 ? 'appearance' : 'appearances'} on this page. Set include_adult: true to include adult titles.`,
         );
       }
+      if (notices.length) ctx.enrich.notice(notices.join(' '));
       const appearances = edges.map((edge) => {
         const media = edge.node;
         return {
@@ -492,7 +558,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
                 character_id: character.id,
                 character_name: character.name.full,
                 character_name_native: character.name.native,
-                role: 'SUPPORTING',
+                role: 'UNKNOWN',
                 character_image_url: character.image?.large ?? null,
                 character_site_url: character.siteUrl ?? null,
                 media_id: undefined,
@@ -522,10 +588,11 @@ export const animeFindCharacters = tool('anime_find_characters', {
       );
     }
     const vaName = voiceActorName;
+    const creditType = input.credit_type || 'voice';
     const staff =
       typeof staffSelector === 'string'
-        ? await anilist.searchStaff(staffSelector, input.page, input.per_page, ctx.signal)
-        : await anilist.getStaffById(staffSelector, input.page, input.per_page, ctx.signal);
+        ? await anilist.searchStaff(staffSelector, input.page, perPage, ctx.signal, creditType)
+        : await anilist.getStaffById(staffSelector, input.page, perPage, ctx.signal, creditType);
     ctx.signal.throwIfAborted();
 
     if (!staff) {
@@ -536,9 +603,24 @@ export const animeFindCharacters = tool('anime_find_characters', {
           : `No voice actor/staff found with AniList ID ${input.voice_actor_id}`,
       );
     }
+    const credits = 'staffMedia' in staff ? staff.staffMedia : staff.characterMedia;
+    if (
+      !credits?.edges ||
+      typeof credits.pageInfo?.hasNextPage !== 'boolean' ||
+      (creditType === 'voice' &&
+        credits.edges.some(
+          (edge) =>
+            !edge ||
+            typeof edge.node?.isAdult !== 'boolean' ||
+            ((input.include_adult || !edge.node.isAdult) &&
+              (!('characterRole' in edge) || typeof edge.characterRole !== 'string')),
+        ))
+    ) {
+      throw ctx.fail('credits_unavailable', 'AniList returned an incomplete staff credit page.');
+    }
     const suggestions = vaName
       ? await personSuggestions(
-          () => anilist.searchStaffSuggestions(vaName, input.per_page, ctx.signal),
+          () => anilist.searchStaffSuggestions(vaName, perPage, ctx.signal, creditType),
           staff.id,
           input.include_adult,
           ctx.signal,
@@ -546,38 +628,55 @@ export const animeFindCharacters = tool('anime_find_characters', {
       : {};
 
     const edges = input.include_adult
-      ? staff.characterMedia.edges
-      : staff.characterMedia.edges.filter(({ node }) => !node.isAdult);
-    const hidden = staff.characterMedia.edges.length - edges.length;
+      ? credits.edges
+      : credits.edges.filter(({ node }) => !node.isAdult);
+    const hidden = credits.edges.length - edges.length;
     if (hidden > 0) {
-      ctx.enrich.notice(
-        `Omitted ${hidden} adult voice ${hidden === 1 ? 'role' : 'roles'} on this page. Set include_adult: true to include adult titles.`,
+      const label = creditType === 'production' ? 'production credit' : 'voice role';
+      notices.push(
+        `Omitted ${hidden} adult ${label}${hidden === 1 ? '' : 's'} on this page. Set include_adult: true to include adult titles.`,
       );
     }
+    if (credits.pageInfo.hasNextPage && atLimit) notices.push(PAGE_DEPTH_EDGE_NOTICE);
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
 
+    const roles = [];
+    const productionCredits = [];
+    for (const edge of edges) {
+      const media = {
+        media_id: edge.node.id,
+        media_title: edge.node.title?.romaji ?? null,
+        media_format: edge.node.format ?? null,
+        is_adult: edge.node.isAdult,
+      };
+      if ('characterRole' in edge) {
+        roles.push({
+          ...media,
+          character_role: edge.characterRole,
+          character_name: edge.characters?.[0]?.name?.full ?? null,
+        });
+      } else {
+        productionCredits.push({ ...media, staff_role: edge.staffRole ?? null });
+      }
+    }
     return {
       full_text: input.full_text,
       mode: 'by_voice_actor' as const,
       media_id: null,
-      has_next_page: staff.characterMedia.pageInfo.hasNextPage,
+      has_next_page: credits.pageInfo.hasNextPage,
       ...suggestions,
       characters: [],
       voice_actor: {
         va_id: staff.id,
-        va_name: staff.name.full,
-        va_name_native: staff.name.native,
+        va_name: staff.name?.full ?? null,
+        va_name_native: staff.name?.native ?? null,
+        primary_occupations: staff.primaryOccupations ?? null,
         language: staff.language ?? null,
         description: staff.description ?? null,
         va_image_url: staff.image?.large ?? null,
         va_site_url: staff.siteUrl ?? null,
-        roles: edges.map((edge) => ({
-          media_id: edge.node.id,
-          media_title: edge.node.title.romaji,
-          media_format: edge.node.format ?? null,
-          is_adult: edge.node.isAdult,
-          character_role: edge.characterRole,
-          character_name: edge.characters?.[0]?.name.full ?? null,
-        })),
+        roles,
+        ...(creditType === 'production' ? { production_credits: productionCredits } : {}),
       },
     };
   },
@@ -640,37 +739,31 @@ export const animeFindCharacters = tool('anime_find_characters', {
           );
         }
       }
-    } else if (mode === 'by_voice_actor') {
-      const va = result.voice_actor;
-      if (va) {
-        lines.push(
-          `## ${headingText(va.va_name ?? 'Unknown')} (${headingText(va.va_name_native ?? '?')}) (VA)`,
-          `va_id:${va.va_id} | va_name:${text(va.va_name ?? '?')} | va_name_native:${text(va.va_name_native ?? '?')} | language:${text(va.language ?? 'unknown')}`,
-          `va_image_url:${va.va_image_url ? markdownImage('voice actor', va.va_image_url) : 'none'} | va_site_url:${va.va_site_url ? markdownLink('voice actor', va.va_site_url) : 'none'}`,
-          `description:${text(va.description?.slice(0, 500) ?? 'none')}${omittedStaffBio > 0 ? '…' : ''}`,
-          '',
-          '**Roles:**',
-        );
-        for (const role of va.roles.slice(0, 20)) {
-          lines.push(
-            `- character_name:${text(role.character_name ?? '?')} media_title:${text(role.media_title ?? 'Unknown')} character_role:${text(role.character_role)} media_format:${text(role.media_format ?? '?')} [AL:${role.media_id}] media_id:${role.media_id} is_adult:${role.is_adult}`,
-          );
-        }
-        if (omittedRoles > 0) lines.push(`${omittedRoles} roles omitted.`);
-      }
     }
-
-    // Render voice_actor fields when present (also catches synthetic linter samples)
-    if (mode !== 'by_voice_actor' && result.voice_actor) {
+    if (result.voice_actor) {
       const va = result.voice_actor;
       lines.push(
-        `va_id:${va.va_id} va_name:${text(va.va_name ?? '?')} va_name_native:${text(va.va_name_native ?? '?')} language:${text(va.language ?? '?')} va_image_url:${va.va_image_url ? markdownImage('voice actor', va.va_image_url) : 'none'} va_site_url:${va.va_site_url ? markdownLink('voice actor', va.va_site_url) : 'none'} description:${text(va.description?.slice(0, 500) ?? 'none')}${omittedStaffBio > 0 ? '…' : ''}`,
+        `## ${headingText(va.va_name ?? 'Unknown')} (${headingText(va.va_name_native ?? '?')}) (${va.production_credits ? 'Production' : 'VA'})`,
+        `va_id:${va.va_id} | va_name:${text(va.va_name ?? '?')} | va_name_native:${text(va.va_name_native ?? '?')} | language:${text(va.language ?? 'unknown')}`,
+        `primary_occupations: ${va.primary_occupations === null ? 'unknown' : va.primary_occupations.map((value) => text(value ?? 'unknown')).join(', ') || 'none listed'}`,
+        `va_image_url:${va.va_image_url ? markdownImage('voice actor', va.va_image_url) : 'none'} | va_site_url:${va.va_site_url ? markdownLink('voice actor', va.va_site_url) : 'none'}`,
+        `description:${text(va.description?.slice(0, 500) ?? 'none')}${omittedStaffBio > 0 ? '…' : ''}`,
+        '',
+        va.production_credits
+          ? '**Production credits:** (voice roles not requested)'
+          : '**Roles:**',
       );
-      for (const role of va.roles) {
+      for (const credit of va.production_credits ?? []) {
         lines.push(
-          `role: media_id:${role.media_id} media_title:${text(role.media_title ?? '?')} media_format:${text(role.media_format ?? '?')} character_role:${text(role.character_role)} character_name:${text(role.character_name ?? '?')} is_adult:${role.is_adult}`,
+          `- media_id:${credit.media_id} media_title:${text(credit.media_title ?? 'unknown')} media_format:${text(credit.media_format ?? 'unknown')} is_adult:${credit.is_adult} staff_role:${text(credit.staff_role ?? 'unknown')}`,
         );
       }
+      for (const role of va.roles.slice(0, 20)) {
+        lines.push(
+          `- character_name:${text(role.character_name ?? '?')} media_title:${text(role.media_title ?? 'Unknown')} character_role:${text(role.character_role)} media_format:${text(role.media_format ?? '?')} [AL:${role.media_id}] media_id:${role.media_id} is_adult:${role.is_adult}`,
+        );
+      }
+      if (omittedRoles > 0) lines.push(`${omittedRoles} roles omitted.`);
     }
 
     if (result.other_matches_status)
@@ -690,7 +783,7 @@ export const animeFindCharacters = tool('anime_find_characters', {
         );
       }
     }
-    if (result.has_next_page) lines.push('', '_More results on next page._');
+    lines.push(`has_next_page: ${result.has_next_page}`);
     lines.push(
       `full_text: false · ${omittedCharacterBio + omittedStaffBio} biography characters omitted · ${omittedRoles} roles omitted. Repeat the same input with full_text: true for the complete domain result on this page; use page to retrieve other pages.`,
     );

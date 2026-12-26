@@ -19,6 +19,7 @@ import type {
   StaffWithRoles,
 } from '@/services/anilist/types.js';
 import { expectLiteralProse, expectMarkdownDestination } from '../helpers/markdown.js';
+import { strictLimits } from '../helpers/strict-limits.js';
 
 vi.mock('@/services/anilist/anilist-service.js');
 
@@ -104,11 +105,12 @@ it('filters adult appearances and associated suggestion titles while preserving 
   expect(hidden.structuredContent).toMatchObject({
     has_next_page: true,
     notice: expect.stringContaining('1 adult'),
-    characters: [{ character_id: 40882, media_title: null, voice_actors: [] }],
+    characters: [{ character_id: 40882, media_title: null, voice_actors: [], role: 'UNKNOWN' }],
     other_matches_has_next_page: true,
     other_matches: [{ id: 145, media_id: null, media_title: null }],
   });
   expect(JSON.stringify(hidden.content)).not.toContain('Steins;Gate');
+  expect(JSON.stringify(hidden.content)).toContain('role:UNKNOWN');
   const included = await runToolContract(animeFindCharacters, { ...input, include_adult: true });
   expect(included.structuredContent).toMatchObject({
     characters: [{ media_id: adult.id, is_adult: true }],
@@ -367,9 +369,66 @@ describe('animeFindCharacters', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('other_matches_status');
     expect(contentText(result)).toContain('va_id:2147483647');
-    expect(anilist.getStaffById).toHaveBeenCalledWith(2147483647, 99, 10, expect.any(AbortSignal));
+    expect(anilist.getStaffById).toHaveBeenCalledWith(
+      2147483647,
+      99,
+      10,
+      expect.any(AbortSignal),
+      'voice',
+    );
     expect(anilist.searchStaff).not.toHaveBeenCalled();
   });
+
+  it('preserves cast, character and voice continuation without offering an unreachable page', async () => {
+    vi.mocked(anilist.getMediaCharacters).mockResolvedValue({
+      ...mockCharacterEdges,
+      hasNextPage: true,
+    });
+    const pageInfo = { currentPage: 200, hasNextPage: true };
+    vi.mocked(anilist.getCharacterById).mockResolvedValue({
+      ...mockCharacterWithMedia,
+      media: { ...mockCharacterWithMedia.media, pageInfo },
+    });
+    vi.mocked(anilist.getStaffById).mockResolvedValue({
+      ...mockStaffWithRoles,
+      characterMedia: { ...mockStaffWithRoles.characterMedia, pageInfo },
+    });
+    for (const selector of [{ id: 11757 }, { character_id: 40882 }, { voice_actor_id: 95061 }]) {
+      const result = await runToolContract(animeFindCharacters, {
+        ...selector,
+        page: 200,
+        per_page: 25,
+      });
+      expect(result.structuredContent).toMatchObject({
+        has_next_page: true,
+        notice: expect.stringContaining('5,000'),
+      });
+      expect(contentText(result)).toContain('5,000');
+      expect(contentText(result)).not.toContain('page 201');
+    }
+  });
+
+  it.each(['', 'voice'] as const)(
+    'keeps the voice connection for credit_type %o',
+    async (credit_type) => {
+      vi.mocked(anilist.getStaffById).mockResolvedValue({
+        ...mockStaffWithRoles,
+        primaryOccupations: ['Voice Actor'],
+      });
+      const result = await runToolContract(animeFindCharacters, {
+        voice_actor_id: 95061,
+        credit_type,
+      });
+      expect(result.structuredContent).toMatchObject({
+        voice_actor: {
+          primary_occupations: ['Voice Actor'],
+          roles: [{ character_role: 'MAIN', character_name: 'Okabe Rintarou' }],
+        },
+      });
+      expect(result.structuredContent).not.toHaveProperty('voice_actor.production_credits');
+      expect(contentText(result)).toContain('primary_occupations: Voice Actor');
+    },
+  );
 
   it.each(['character_id', 'voice_actor_id'] as const)(
     'reports an unknown exact %s on both surfaces',
@@ -421,11 +480,18 @@ describe('animeFindCharacters', () => {
     });
     expect(result.structuredContent).not.toHaveProperty('other_matches_has_next_page');
     expect(contentText(result)).toContain('other_matches_status: unavailable');
-    expect(anilist.searchStaff).toHaveBeenCalledWith('Miyano', 2, 10, expect.any(AbortSignal));
+    expect(anilist.searchStaff).toHaveBeenCalledWith(
+      'Miyano',
+      2,
+      10,
+      expect.any(AbortSignal),
+      'voice',
+    );
     expect(anilist.searchStaffSuggestions).toHaveBeenCalledWith(
       'Miyano',
       10,
       expect.any(AbortSignal),
+      'voice',
     );
   });
 
@@ -550,9 +616,16 @@ describe('animeFindCharacters', () => {
     });
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({
-      characters: [{ character_id: 40882, voice_actor_data_available: false }],
+      characters: [{ character_id: 40882, voice_actor_data_available: false, role: 'UNKNOWN' }],
     });
     expect(JSON.stringify(result.content)).toContain('Appears in 0 title(s)');
+    expect(JSON.stringify(result.content)).toContain('role:UNKNOWN');
+    const full = await runToolContract(animeFindCharacters, {
+      character_name: 'Okabe',
+      full_text: true,
+    });
+    expect(full.structuredContent).toMatchObject({ characters: [{ role: 'UNKNOWN' }] });
+    expect(contentText(full)).toMatch(/"role":\s*"UNKNOWN"/);
     expect(JSON.stringify(result.content)).toContain('full_text: true');
   });
 
@@ -626,6 +699,7 @@ describe('animeFindCharacters', () => {
       ],
     });
     expect(JSON.stringify(result.content)).toContain('unavailable');
+    expect(contentText(result)).toContain('role:SUPPORTING');
   });
 
   it('returns characters in by_media mode when id is provided', async () => {
@@ -977,7 +1051,8 @@ describe('animeFindCharacters tool contract', () => {
     );
   });
 
-  it('rejects per_page above the schema cap', async () => {
+  it('rejects per_page above the schema cap in strict mode', async () => {
+    strictLimits();
     const result = await runToolContract(animeFindCharacters, { id: 11757, per_page: 26 });
 
     expect(result.isError).toBe(true);
@@ -1101,6 +1176,10 @@ describe('animeFindCharacters input combinations', () => {
     [{ id: 5114, character_id: 12 }, 'id, character_id'],
     [{ character_id: 12, voice_actor_id: 34 }, 'character_id, voice_actor_id'],
     [{ voice_actor_id: 34, language: 'JAPANESE' }, 'language'],
+    [{ id: 34, credit_type: 'production' }, 'credit_type'],
+    [{ character_name: 'Edward', credit_type: 'voice' }, 'credit_type'],
+    [{ character_id: 34, voice_actor_name: ' ', credit_type: 'production' }, 'credit_type'],
+    [{ voice_actor_id: 34, credit_type: 'production', language: 'JAPANESE' }, 'language'],
   ] as const)('rejects %o with conflicting_inputs before any AniList call', async (raw, named) => {
     const declared = animeFindCharacters.errors?.find((e) => e.reason === 'conflicting_inputs');
 

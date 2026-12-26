@@ -12,15 +12,19 @@ import {
   escapeMarkdownInline as text,
 } from '@cyanheads/mcp-ts-core/utils';
 import * as anilist from '@/services/anilist/anilist-service.js';
+import { PAGE_DEPTH_LIMIT, STAFF_PAGE_SIZE } from '@/services/anilist/pagination.js';
 import type { MediaDetail } from '@/services/anilist/types.js';
 import * as jikan from '@/services/jikan/jikan-service.js';
 import * as kitsu from '@/services/kitsu/kitsu-service.js';
 import { mergeStreamingLinks } from '@/services/streaming-links.js';
 import { formatAiringCountdown, fullTextJson, headingText } from '../render-text.js';
 
+const lastStaffPage = Math.floor(PAGE_DEPTH_LIMIT / STAFF_PAGE_SIZE);
+
+/** Full title detail and one page of production staff. */
 export const animeGetMedia = tool('anime_get_media', {
   description:
-    'Full detail for one anime or manga by AniList ID. Returns synopsis, alternate titles, release dates, episode duration, country of origin, trailer, studios, tags, AniList and MAL scores, viewing or reading links, and direct relations. Adult roots and adult relations require include_adult: true. Use anime_search_media first to find the AniList ID.',
+    'Full detail for one anime or manga by AniList ID. Returns synopsis, alternate titles, release dates, episode duration, country of origin, trailer, studios, production staff, tags, AniList and MAL scores, viewing or reading links, and direct relations. Adult roots and adult relations require include_adult: true. Use anime_search_media first to find the AniList ID.',
   annotations: { readOnlyHint: true, idempotentHint: true },
 
   input: z.object({
@@ -36,6 +40,15 @@ export const animeGetMedia = tool('anime_get_media', {
       .min(1)
       .max(2147483647)
       .describe('AniList media ID. Obtain from anime_search_media results.'),
+    staff_page: z
+      .number()
+      .int()
+      .min(1)
+      .max(lastStaffPage)
+      .default(1)
+      .describe(
+        `Production staff page, starting at 1. AniList serves ${STAFF_PAGE_SIZE} credits per page through page ${lastStaffPage}.`,
+      ),
     include_adult: z
       .boolean()
       .default(false)
@@ -122,6 +135,31 @@ export const animeGetMedia = tool('anime_get_media', {
           .describe('A studio entry.'),
       )
       .describe('Production studios.'),
+    staff: z
+      .array(
+        z
+          .object({
+            staff_id: z
+              .number()
+              .int()
+              .nullable()
+              .describe(
+                'AniList staff ID for anime_find_characters voice_actor_id with credit_type "production", or null if unknown.',
+              ),
+            name: z.string().nullable().describe('Full name, if known.'),
+            name_native: z.string().nullable().describe('Native name, if known.'),
+            role: z.string().nullable().describe('Production role as credited, if known.'),
+          })
+          .describe('A production credit.'),
+      )
+      .nullable()
+      .describe(
+        'Staff credits in relevance order. Null when unavailable, empty for a known empty page.',
+      ),
+    staff_has_next_page: z
+      .boolean()
+      .nullable()
+      .describe('Whether AniList reports another staff page, or null if unknown.'),
     scores: z
       .object({
         anilist_mean: z
@@ -212,7 +250,7 @@ export const animeGetMedia = tool('anime_get_media', {
     notice: z
       .string()
       .optional()
-      .describe('Adult relations omitted and optional sources unavailable.'),
+      .describe('Staff paging guidance, omitted adult relations and unavailable supplements.'),
   },
 
   errors: [
@@ -233,7 +271,7 @@ export const animeGetMedia = tool('anime_get_media', {
   async handler(input, ctx) {
     ctx.log.info('Fetching media detail', { id: input.id });
 
-    const detail = await anilist.getMediaById(input.id, true, ctx.signal);
+    const detail = await anilist.getMediaById(input.id, true, ctx.signal, input.staff_page);
     ctx.signal.throwIfAborted();
 
     if (!detail) {
@@ -275,6 +313,14 @@ export const animeGetMedia = tool('anime_get_media', {
         `Omitted ${omittedRelations} adult relation ${omittedRelations === 1 ? 'entry' : 'entries'}. Set include_adult: true to include adult titles.`,
       );
     }
+    const staffHasNextPage = detail.staff?.pageInfo?.hasNextPage ?? null;
+    if (staffHasNextPage) {
+      notices.push(
+        input.staff_page < lastStaffPage
+          ? `For more staff credits, repeat with staff_page: ${input.staff_page + 1}.`
+          : 'AniList reports more staff credits but serves only the first 5,000.',
+      );
+    }
     if (notices.length) ctx.enrich.notice(notices.join(' '));
 
     const season =
@@ -307,6 +353,14 @@ export const animeGetMedia = tool('anime_get_media', {
       chapters: detail.chapters ?? null,
       volumes: detail.volumes ?? null,
       genres: detail.genres ?? [],
+      staff:
+        detail.staff?.edges?.map((edge) => ({
+          staff_id: edge?.node?.id ?? null,
+          name: edge?.node?.name?.full ?? null,
+          name_native: edge?.node?.name?.native ?? null,
+          role: edge?.role ?? null,
+        })) ?? null,
+      staff_has_next_page: staffHasNextPage,
       tags: (detail.tags ?? []).map((t) => ({
         name: t.name,
         category: t.category ?? null,
@@ -413,6 +467,18 @@ export const animeGetMedia = tool('anime_get_media', {
     if (result.studios.length) {
       const mainStudios = result.studios.filter((s) => s.is_main).map((s) => text(s.name));
       if (mainStudios.length) lines.push(`**Studio(s):** ${mainStudios.join(', ')}`);
+    }
+
+    lines.push('', `staff_has_next_page: ${result.staff_has_next_page ?? 'unknown'}`);
+    if (!result.staff?.length)
+      lines.push(result.staff ? 'staff: none on this page' : 'staff: unavailable');
+    else {
+      lines.push('**Production staff:**');
+      for (const credit of result.staff) {
+        lines.push(
+          `- staff_id:${credit.staff_id ?? 'unknown'} name:${text(credit.name ?? 'unknown')} name_native:${text(credit.name_native ?? 'unknown')} role:${text(credit.role ?? 'unknown')}`,
+        );
+      }
     }
 
     // Viewing or reading links

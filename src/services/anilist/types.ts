@@ -156,6 +156,14 @@ export interface MediaDetail extends MediaNode {
   };
   siteUrl: string | null;
   source: string | null;
+  /** Selected only for anime_get_media. A null connection is distinct from an empty page. */
+  staff?: {
+    edges: Array<{
+      role: string | null;
+      node: { id: number; name: VoiceActor['name'] | null } | null;
+    } | null> | null;
+    pageInfo: { hasNextPage: boolean | null } | null;
+  } | null;
   startDate: { year: number | null; month: number | null; day: number | null } | null;
   studios: { edges: StudioEdge[] };
   synonyms: string[];
@@ -221,6 +229,7 @@ export interface StaffWithRoles {
   image: { large: string | null; medium: string | null } | null;
   language: StaffLanguage | null;
   name: { full: string | null; native: string | null };
+  primaryOccupations?: (string | null)[] | null;
   siteUrl: string | null;
 }
 

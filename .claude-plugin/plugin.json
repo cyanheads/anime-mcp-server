@@ -12,12 +12,21 @@
   "repository": "https://github.com/cyanheads/anime-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol"],
+  "userConfig": {
+    "ANIME_CLAMP_LIMITS": {
+      "type": "string",
+      "title": "Clamp oversized counts",
+      "description": "Apply the maximum page size, episode window or traversal depth with a notice. Set false to reject oversized counts.",
+      "default": ""
+    }
+  },
   "mcpServers": {
     "anime-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/anime-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "ANIME_CLAMP_LIMITS": "${user_config.ANIME_CLAMP_LIMITS}"
       }
     }
   }

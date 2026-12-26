@@ -11,6 +11,7 @@ import { animeGetRecommendations } from '@/mcp-server/tools/definitions/anime-ge
 import type { MediaDetail, RecommendationNode } from '@/services/anilist/types.js';
 import type { JikanRecommendation } from '@/services/jikan/types.js';
 import { expectLiteralProse } from '../helpers/markdown.js';
+import { strictLimits } from '../helpers/strict-limits.js';
 
 vi.mock('@/services/anilist/anilist-service.js');
 vi.mock('@/services/jikan/jikan-service.js');
@@ -507,7 +508,8 @@ describe('animeGetRecommendations tool contract', () => {
     );
   });
 
-  it('rejects per_page above the schema cap', async () => {
+  it('rejects per_page above the schema cap in strict mode', async () => {
+    strictLimits();
     const result = await runToolContract(animeGetRecommendations, { id: 11757, per_page: 26 });
 
     expect(result.isError).toBe(true);

@@ -139,7 +139,31 @@ workflowTest(
     });
     expect(past.structuredContent).not.toHaveProperty('truncated');
     expect(JSON.stringify(past.content)).toContain('No recommendations found.');
-    expect(batches).toEqual([Array.from({ length: 25 }, (_, i) => i + 1), [26, 27, 28]]);
+    for (const page of [2, 201]) {
+      const pending = runToolContract(workflow.tool, {
+        id: 1,
+        source: 'jikan',
+        page,
+        per_page: 100,
+      });
+      await vi.advanceTimersByTimeAsync(350);
+      const result = await pending;
+      const clamp = 'per_page requested 100, applied 25.';
+      expect(result.structuredContent).toMatchObject({
+        notice: expect.stringContaining(clamp),
+        has_next_page: false,
+        recommendations: page === 2 ? [{ id_mal: 26 }, { id_mal: 27 }, { id_mal: 28 }] : [],
+      });
+      expect(JSON.stringify(result.content)).toContain(clamp);
+      expect(JSON.stringify(result.content)).toContain(
+        page === 2 ? 'Title 26' : 'No recommendations found.',
+      );
+    }
+    expect(batches).toEqual([
+      Array.from({ length: 25 }, (_, i) => i + 1),
+      [26, 27, 28],
+      [26, 27, 28],
+    ]);
   },
 );
 

@@ -1,10 +1,10 @@
 ---
 name: anime-guide
-description: Use anime_* tools to trace a franchise, follow cast into other roles, build a studio filmography, or assess anime and manga recommendations. Resolve the right work and identifier namespace, check coverage, and distinguish catalog evidence from watch-order or availability claims.
+description: Use anime_* tools to trace a franchise, find other work by voice actors and production staff, build a studio filmography, or assess anime and manga recommendations. Resolve the right work and identifier namespace, check coverage, and distinguish catalog evidence from watch-order or availability claims.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -25,7 +25,8 @@ For cast-to-career research, carry `characters[].character_id` into `character_i
 - Before saying a character has no actor in a language, check actor-data availability and remaining cast pages. Missing provider data is not a confirmed empty cast.
 - Before counting a studio's titles, finish the filmography pages and deduplicate by media ID across pages, including with `main_only: true`. Credits can repeat a title across page boundaries; retain the distinction between main studio and co-credit.
 - Check the publisher or platform before claiming current regional availability. Manga reading links distinguish languages on the same host.
-- Before stopping on an empty studio, appearance, voice-role, upcoming-schedule, or Jikan recommendation page, check continuation. Filtering or unresolved candidates can leave an empty page while later candidates remain.
+- Before stopping on an empty studio, appearance, voice-role, production-credit, upcoming-schedule, or Jikan recommendation page, check continuation. Filtering or unresolved candidates can leave an empty page while later candidates remain.
+- For a page walk, keep the applied `per_page` from the notice. Increasing the requested size cannot extend AniList’s 5,000-entry window.
 - Before concluding that MAL has no recommendations, check Jikan status. Unavailable data and a missing MAL mapping do not establish an empty recommendation list.
 
 ## Workflows
@@ -33,6 +34,8 @@ For cast-to-career research, carry `characters[].character_id` into `character_i
 **Explain a recommendation.** Confirm the source work, retrieve recommendations, then inspect promising candidates with `anime_get_media`. Explain fit from the candidate's synopsis, genres, and spoiler flags. The supplied liked aspects are context for your reasoning: the tool echoes that text rather than using it to personalize retrieval. Use the Jikan branch to explore candidates beyond AniList's page; keep pages within their selected source, and deduplicate media IDs when comparing branches. Neither branch establishes a combined global rank.
 
 **Propose a franchise route.** Inspect the chosen work's relation graph and separate anime, manga, and other formats before proposing a watch or reading route. Use discovery paths to explain connections. Label the route as a recommendation supported by the returned graph, with its depth boundary.
+
+**Find a creator’s other work.** Start with `anime_get_media` on the exact adaptation or manga. Check the role beside each name. Follow `staff_page` when `staff_has_next_page` is true, up to page 200. If staff data is unavailable or AniList still reports more credits at the limit, leave the credit list open. An original creator and a series director can be different people. Pass a known `staff[].staff_id` to `anime_find_characters` as `voice_actor_id` with `credit_type: "production"`. Omitting the credit type selects voice work. For a filmography, group `voice_actor.production_credits` by media ID across pages, retaining each `staff_role`. Use the role on the title as evidence of what the person did there. Their general occupations alone cannot establish a directing credit.
 
 **Follow a voice actor.** Start from the known title's cast to identify the actor for the desired language. Use that credit's staff ID for the actor lookup, then follow role media IDs into title detail. When starting from a name instead, compare native names and associated works before choosing among suggestions. Page roles before making career-wide claims.
 

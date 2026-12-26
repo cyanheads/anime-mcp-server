@@ -1,6 +1,6 @@
 # anime-mcp-server - Directory Structure
 
-Generated on: 2026-11-20 22:04:44
+Generated on: 2026-12-26 00:57:34
 
 ```text
 anime-mcp-server/
@@ -145,6 +145,8 @@ anime-mcp-server/
 │   └── anime-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── mcp-server/
 │   │   ├── prompts/
 │   │   │   ├── definitions/
@@ -163,6 +165,7 @@ anime-mcp-server/
 │   │       │   ├── anime-get-schedule.tool.ts
 │   │       │   ├── anime-get-studio.tool.ts
 │   │       │   └── anime-search-media.tool.ts
+│   │       ├── count-limit.ts
 │   │       ├── index.ts
 │   │       └── render-text.ts
 │   ├── services/
@@ -183,7 +186,8 @@ anime-mcp-server/
 ├── tests/
 │   ├── helpers/
 │   │   ├── markdown.ts
-│   │   └── request-media-resource.ts
+│   │   ├── request-media-resource.ts
+│   │   └── strict-limits.ts
 │   ├── prompts/
 │   ├── resources/
 │   │   └── anime-media.resource.test.ts
@@ -209,12 +213,16 @@ anime-mcp-server/
 │   │   ├── anime-get-studio.tool.test.ts
 │   │   ├── anime-search-media.contract.test.ts
 │   │   ├── anime-search-media.tool.test.ts
+│   │   ├── count-limits.test.ts
 │   │   ├── input-boundaries.test.ts
 │   │   ├── optional-upstream.test.ts
+│   │   ├── page-window.test.ts
+│   │   ├── production-credits.test.ts
 │   │   └── render-text.test.ts
 │   ├── description-contract.test.ts
 │   ├── packaging-agent-docs.test.ts
-│   └── session-mode.test.ts
+│   ├── session-mode.test.ts
+│   └── usage-reporting.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes
@@ -237,6 +245,7 @@ anime-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

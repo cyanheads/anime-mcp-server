@@ -198,6 +198,7 @@ mcpTest('getMediaById returns the AniList media detail', async ({ fetchMock }) =
   const selection = await requestQuery(fetchMock.calls[0]!.request);
   expect(selection).toContain('countryOfOrigin');
   expect(selection).toContain('duration synonyms');
+  expect(selection).not.toContain('staff(');
 });
 
 mcpTest('getMediaCharacters preserves a valid empty cast page', async ({ fetchMock }) => {

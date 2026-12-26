@@ -36,6 +36,7 @@ describe('optional enum sentinels', () => {
     ['anime_get_rankings', { mode: 'top', media_type: 'ANIME' }, 'format'],
     ['anime_get_schedule', { mode: 'upcoming' }, 'season'],
     ['anime_find_characters', { character_name: 'Edward' }, 'language'],
+    ['anime_find_characters', { voice_actor_id: 96870 }, 'credit_type'],
     ['anime_get_studio', { id: 1 }, 'sort'],
   ] as const;
   it.each(cases)('%s accepts an exact blank %s', (name, base, field) => {

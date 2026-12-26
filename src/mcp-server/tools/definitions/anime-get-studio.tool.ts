@@ -11,9 +11,22 @@ import {
   escapeMarkdownInline as text,
 } from '@cyanheads/mcp-ts-core/utils';
 import * as anilist from '@/services/anilist/anilist-service.js';
-import { pastEndNotice } from '@/services/anilist/pagination.js';
+import {
+  nextPageOutOfReach,
+  PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
+  pastEndNotice,
+} from '@/services/anilist/pagination.js';
 import type { MediaNode, StudioMediaEdge } from '@/services/anilist/types.js';
+import { countLimit } from '../count-limit.js';
 import { headingText } from '../render-text.js';
+
+const pageSize = countLimit(
+  'anime_get_studio',
+  'per_page',
+  25,
+  'Studio credits per page, before duplicate titles are combined.',
+);
 
 /**
  * One row per distinct title on the page, in first-credit order. AniList returns
@@ -71,14 +84,13 @@ export const animeGetStudio = tool('anime_get_studio', {
           'START_DATE_DESC: newest first. ' +
           'START_DATE: oldest first (release chronology).',
       ),
-    page: z.number().int().min(1).default(1).describe('1-based page number.'),
-    per_page: z
+    page: z
       .number()
       .int()
       .min(1)
-      .max(25)
-      .default(25)
-      .describe("Studio credits per page. Maximum 25, AniList's page size for a studio's titles."),
+      .default(1)
+      .describe('1-based page number. Page × applied per_page cannot exceed 5,000.'),
+    per_page: pageSize.withDefault(25),
   }),
 
   enrichment: {
@@ -86,7 +98,7 @@ export const animeGetStudio = tool('anime_get_studio', {
       .string()
       .optional()
       .describe(
-        'Reports adult titles omitted from this page or says to request a lower page when past the end.',
+        'Reports page size adjustments, omitted adult titles, continuation guidance or a page past the end.',
       ),
     totalCount: z
       .number()
@@ -107,7 +119,9 @@ export const animeGetStudio = tool('anime_get_studio', {
     page: z.number().int().describe('Current page number.'),
     has_next_page: z
       .boolean()
-      .describe('Whether more pages are available. Drives pagination; stop when false.'),
+      .describe(
+        'Whether the source reports another page. Stop when false or when the notice says the next page is out of reach.',
+      ),
     total_titles: z
       .number()
       .int()
@@ -150,6 +164,13 @@ export const animeGetStudio = tool('anime_get_studio', {
 
   errors: [
     {
+      reason: 'page_depth_exceeded',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'AniList refuses a page beyond the first 5,000 studio credits.',
+      recovery: PAGE_DEPTH_RECOVERY,
+      thrownBy: 'service',
+    },
+    {
       reason: 'missing_identifier',
       code: JsonRpcErrorCode.ValidationError,
       when: 'Neither a non-blank name nor an id is provided',
@@ -182,10 +203,11 @@ export const animeGetStudio = tool('anime_get_studio', {
       throw ctx.fail('missing_identifier', 'Provide either name or id to look up a studio');
     }
 
+    const notices: string[] = [];
     const options = {
       sort: input.sort || 'POPULARITY_DESC',
       page: input.page,
-      perPage: input.per_page,
+      perPage: pageSize.apply(input.per_page, ctx, notices),
       mainOnly: input.main_only,
       signal: ctx.signal,
     };
@@ -208,7 +230,7 @@ export const animeGetStudio = tool('anime_get_studio', {
       );
     }
 
-    const { currentPage, hasNextPage } = studio.media.pageInfo;
+    const { currentPage, hasNextPage, perPage } = studio.media.pageInfo;
     const titles = distinctTitles(studio.media.edges);
     const rows = input.include_adult ? titles : titles.filter(({ node }) => !node.isAdult);
     const hidden = titles.length - rows.length;
@@ -219,12 +241,20 @@ export const animeGetStudio = tool('anime_get_studio', {
     const total = currentPage === 1 && !hasNextPage ? rows.length : null;
     if (total !== null) ctx.enrich.total(total);
     if (hidden > 0) {
-      ctx.enrich.notice(
+      notices.push(
         `Omitted ${hidden} adult ${hidden === 1 ? 'title' : 'titles'} on this page. Set include_adult: true to include adult titles.`,
       );
     } else if (rows.length === 0 && currentPage > 1) {
-      ctx.enrich.notice(pastEndNotice(currentPage, `${studio.name}'s filmography`));
+      notices.push(pastEndNotice(currentPage, `${studio.name}'s filmography`));
     }
+    if (hasNextPage) {
+      notices.push(
+        nextPageOutOfReach({ page: currentPage, perPage, hasNextPage })
+          ? PAGE_DEPTH_EDGE_NOTICE
+          : `More titles available (page ${currentPage + 1}).`,
+      );
+    }
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
 
     return {
       studio_id: studio.id,
@@ -282,10 +312,6 @@ export const animeGetStudio = tool('anime_get_studio', {
       lines.push(
         `**${text(displayTitle)}** [AL:${m.id}${malId}]${typeLabel}${fmt}${status}${season}${seasonYear}${ep}${score}${adult}${credit}${titleRomaji}${cover}`,
       );
-    }
-
-    if (result.has_next_page) {
-      lines.push('', `_More titles available (page ${result.page + 1})._`);
     }
 
     return [{ type: 'text', text: lines.join('\n') }];

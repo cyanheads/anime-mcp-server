@@ -12,9 +12,18 @@ import {
   nextPageOutOfReach,
   nextPageReachable,
   PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
   pastEndNotice,
 } from '@/services/anilist/pagination.js';
+import { countLimit } from '../count-limit.js';
 import { headingText } from '../render-text.js';
+
+const pageSize = countLimit(
+  'anime_get_rankings',
+  'per_page',
+  50,
+  'Results per page. Page × applied size must stay at or below 5,000.',
+);
 
 const SeasonEnum = z
   .enum(['WINTER', 'SPRING', 'SUMMER', 'FALL'])
@@ -103,15 +112,9 @@ export const animeGetRankings = tool('anime_get_rankings', {
       .min(1)
       .default(1)
       .describe(
-        '1-based page number. AniList serves only the first 5,000 ranked entries, so page × per_page must stay at or below 5,000.',
+        '1-based page number. AniList serves only the first 5,000 ranked entries, so page × applied per_page must stay at or below 5,000.',
       ),
-    per_page: z
-      .number()
-      .int()
-      .min(1)
-      .max(50)
-      .default(25)
-      .describe('Results per page. Maximum 50; page × per_page must stay at or below 5,000.'),
+    per_page: pageSize.withDefault(25),
     include_adult: z
       .boolean()
       .default(false)
@@ -123,7 +126,7 @@ export const animeGetRankings = tool('anime_get_rankings', {
       .string()
       .optional()
       .describe(
-        'Set when entries is empty — echoes the applied mode/filters and how to broaden them, or says the page is past the end of the rankings. Also set on the last page AniList serves (its 5,000-entry reach) while has_next_page is still true.',
+        'Reports page size adjustments, empty results with filter guidance, a page past the end or the last reachable page when has_next_page is still true.',
       ),
     totalCount: z
       .number()
@@ -153,8 +156,7 @@ export const animeGetRankings = tool('anime_get_rankings', {
       reason: 'page_depth_exceeded',
       code: JsonRpcErrorCode.ValidationError,
       when: 'page × per_page reaches past the first 5,000 ranked entries, which AniList refuses to serve',
-      recovery:
-        'AniList serves only the first 5,000 entries of a result list, so page × per_page must stay at or below 5,000. Narrow the criteria so fewer entries match, or request a lower page.',
+      recovery: PAGE_DEPTH_RECOVERY,
       thrownBy: 'service',
     },
   ],
@@ -171,7 +173,9 @@ export const animeGetRankings = tool('anime_get_rankings', {
     page: z.number().int().describe('Current page number.'),
     has_next_page: z
       .boolean()
-      .describe('Whether more pages are available. Drives pagination; stop when false.'),
+      .describe(
+        'Whether the source reports another page. Stop when false or when the notice says the next page is out of reach.',
+      ),
     total_results: z
       .number()
       .int()
@@ -227,6 +231,7 @@ export const animeGetRankings = tool('anime_get_rankings', {
 
     ctx.log.info('Fetching rankings', { mode: input.mode, mediaType: input.media_type });
 
+    const notices: string[] = [];
     const page = await anilist.getRankings({
       mediaType: input.media_type,
       mode: input.mode,
@@ -236,7 +241,7 @@ export const animeGetRankings = tool('anime_get_rankings', {
       season: input.season || undefined,
       seasonYear: input.season_year,
       page: input.page,
-      perPage: input.per_page,
+      perPage: pageSize.apply(input.per_page, ctx, notices),
       includeAdult: input.include_adult,
       signal: ctx.signal,
     });
@@ -257,7 +262,6 @@ export const animeGetRankings = tool('anime_get_rankings', {
     });
     if (total !== null) ctx.enrich.total(total);
 
-    const notices: string[] = [];
     if (page.media.length === 0) {
       const filters: string[] = [`mode=${input.mode}`];
       if (genre) filters.push(`genre="${genre}"`);

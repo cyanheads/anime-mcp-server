@@ -16,6 +16,13 @@
       "version": "0.6.0",
       "environmentVariables": [
         {
+          "name": "ANIME_CLAMP_LIMITS",
+          "description": "Apply the maximum page size, episode window or traversal depth with a notice. Set false to reject oversized counts.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -34,6 +41,13 @@
       "runtimeHint": "npx",
       "version": "0.6.0",
       "environmentVariables": [
+        {
+          "name": "ANIME_CLAMP_LIMITS",
+          "description": "Apply the maximum page size, episode window or traversal depth with a notice. Set false to reject oversized counts.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
         {
           "name": "MCP_TRANSPORT_TYPE",
           "description": "Selects the HTTP transport.",

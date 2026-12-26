@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { animeGetStudio } from '@/mcp-server/tools/definitions/anime-get-studio.tool.js';
 import type { MediaNode, StudioDetail, StudioMediaEdge } from '@/services/anilist/types.js';
 import { expectLiteralProse, expectMarkdownDestination } from '../helpers/markdown.js';
+import { strictLimits } from '../helpers/strict-limits.js';
 
 vi.mock('@/services/anilist/anilist-service.js');
 
@@ -514,7 +515,8 @@ describe('animeGetStudio inputs and contracts', () => {
       expect(contentText(result)).toContain(page === 1 ? '0 titles' : 'Page 2 is past the end');
     });
 
-    it('rejects per_page 26 at the schema', async () => {
+    it('rejects per_page 26 at the schema in strict mode', async () => {
+      strictLimits();
       const result = await runToolContract(animeGetStudio, { id: 2, per_page: 26 });
 
       expect(result.isError).toBe(true);

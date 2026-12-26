@@ -19,10 +19,19 @@ import {
   nextPageOutOfReach,
   nextPageReachable,
   PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
   pastEndNotice,
 } from '@/services/anilist/pagination.js';
 import type { MediaNode, MediaType } from '@/services/anilist/types.js';
 import * as jikan from '@/services/jikan/jikan-service.js';
+import { countLimit } from '../count-limit.js';
+
+const pageSize = countLimit(
+  'anime_search_media',
+  'per_page',
+  50,
+  'Results per page. Page × applied size must stay at or below 5,000. The MyAnimeList fallback runs only at 25 or fewer.',
+);
 
 const MediaTypeEnum = z.enum(['ANIME', 'MANGA']).describe('Media type to search: anime or manga.');
 const SeasonEnum = z
@@ -182,17 +191,9 @@ export const animeSearchMedia = tool('anime_search_media', {
       .min(1)
       .default(1)
       .describe(
-        '1-based page number. AniList serves only the first 5,000 results, so page × per_page must stay at or below 5,000.',
+        '1-based page number. AniList serves only the first 5,000 results, so page × applied per_page must stay at or below 5,000.',
       ),
-    per_page: z
-      .number()
-      .int()
-      .min(1)
-      .max(50)
-      .default(20)
-      .describe(
-        'Results per page. Maximum 50; page × per_page must stay at or below 5,000. The MyAnimeList fallback runs only at 25 or fewer.',
-      ),
+    per_page: pageSize.withDefault(20),
     include_adult: z
       .boolean()
       .default(false)
@@ -207,7 +208,7 @@ export const animeSearchMedia = tool('anime_search_media', {
       .string()
       .optional()
       .describe(
-        'Explains empty results, a page past the end, a skipped or unavailable MyAnimeList fallback, or the last page AniList serves when has_next_page remains true. On a MyAnimeList fallback page, counts rows omitted because they have no eligible AniList match.',
+        'Explains page size adjustments, empty results, a page past the end, a skipped or unavailable MyAnimeList fallback, or the last page AniList serves when has_next_page remains true. On a MyAnimeList fallback page, counts rows omitted because they have no eligible AniList match.',
       ),
     totalCount: z
       .number()
@@ -237,8 +238,7 @@ export const animeSearchMedia = tool('anime_search_media', {
       reason: 'page_depth_exceeded',
       code: JsonRpcErrorCode.ValidationError,
       when: 'page × per_page reaches past the first 5,000 results, which AniList refuses to serve',
-      recovery:
-        'AniList serves only the first 5,000 entries of a result list, so page × per_page must stay at or below 5,000. Narrow the criteria so fewer entries match, or request a lower page.',
+      recovery: PAGE_DEPTH_RECOVERY,
       thrownBy: 'service',
     },
   ],
@@ -252,7 +252,9 @@ export const animeSearchMedia = tool('anime_search_media', {
     page: z.number().int().describe('Current page number.'),
     has_next_page: z
       .boolean()
-      .describe('Whether more pages are available. Drives pagination; stop when false.'),
+      .describe(
+        'Whether the source reports another page. Stop when false or when the notice says the next page is out of reach.',
+      ),
     total_results: z
       .number()
       .int()
@@ -353,11 +355,13 @@ export const animeSearchMedia = tool('anime_search_media', {
       includeAdult: input.include_adult,
       signal: ctx.signal,
     };
+    const notices: string[] = [];
+    const appliedSize = pageSize.apply(input.per_page, ctx, notices);
     const anilistPage = await anilist.searchMedia({
       ...search,
       sort,
       page: input.page,
-      perPage: input.per_page,
+      perPage: appliedSize,
     });
     ctx.signal.throwIfAborted();
 
@@ -373,7 +377,8 @@ export const animeSearchMedia = tool('anime_search_media', {
      * segments are joined into one `notice` (enrichment is last-wins), followed by
      * the out-of-reach notice on the last page AniList serves.
      */
-    const answerFromAniList = (notices: string[] = []) => {
+    const answerFromAniList = (guidance: string[] = []) => {
+      notices.push(...guidance);
       if (total !== null) ctx.enrich.total(total);
       if (nextPageOutOfReach({ page: currentPage, perPage, hasNextPage })) {
         notices.push(PAGE_DEPTH_EDGE_NOTICE);
@@ -414,7 +419,7 @@ export const animeSearchMedia = tool('anime_search_media', {
       return answerFromAniList([noResults]);
     }
 
-    if (input.per_page > jikan.JIKAN_SEARCH_PAGE_MAX) {
+    if (appliedSize > jikan.JIKAN_SEARCH_PAGE_MAX) {
       return answerFromAniList([
         noResults,
         `The MyAnimeList fallback serves per_page up to ${jikan.JIKAN_SEARCH_PAGE_MAX}, so it was skipped; retry with per_page ${jikan.JIKAN_SEARCH_PAGE_MAX} or less to check MyAnimeList.`,
@@ -428,7 +433,7 @@ export const animeSearchMedia = tool('anime_search_media', {
           query,
           mediaType: input.media_type,
           page: input.page,
-          perPage: input.per_page,
+          perPage: appliedSize,
           includeAdult: input.include_adult,
         },
         ctx.signal,

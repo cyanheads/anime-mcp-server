@@ -12,9 +12,24 @@ import {
   nextPageOutOfReach,
   nextPageReachable,
   PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
   pastEndNotice,
 } from '@/services/anilist/pagination.js';
+import { countLimit } from '../count-limit.js';
 import { formatAiringCountdown, headingText } from '../render-text.js';
+
+const pageSize = countLimit(
+  'anime_get_schedule',
+  'per_page',
+  50,
+  'Results per page. Page × applied size must stay at or below 5,000.',
+);
+const upcomingDays = countLimit(
+  'anime_get_schedule',
+  'days_ahead',
+  30,
+  'Days ahead to look for episodes. Only for mode "upcoming" (rejected with mode "season"). Defaults to 7 when omitted.',
+);
 
 const SeasonEnum = z
   .enum(['WINTER', 'SPRING', 'SUMMER', 'FALL'])
@@ -46,30 +61,16 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       .max(2100)
       .optional()
       .describe('4-digit year. Required with mode "season"; rejected with mode "upcoming".'),
-    days_ahead: z
-      .number()
-      .int()
-      .min(1)
-      .max(30)
-      .optional()
-      .describe(
-        'Days ahead to look for upcoming episodes, 1–30. Mode "upcoming" only (rejected with mode "season"); 7 when omitted.',
-      ),
+    days_ahead: upcomingDays.optional(),
     page: z
       .number()
       .int()
       .min(1)
       .default(1)
       .describe(
-        '1-based page number. AniList serves only the first 5,000 entries of a list, so page × per_page must stay at or below 5,000.',
+        '1-based page number. AniList serves only the first 5,000 entries of a list, so page × applied per_page must stay at or below 5,000.',
       ),
-    per_page: z
-      .number()
-      .int()
-      .min(1)
-      .max(50)
-      .default(25)
-      .describe('Results per page. Maximum 50; page × per_page must stay at or below 5,000.'),
+    per_page: pageSize.withDefault(25),
     include_adult: z.boolean().default(false).describe('Include adult/NSFW titles. Default false.'),
   }),
 
@@ -78,7 +79,7 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       .string()
       .optional()
       .describe(
-        'Explains season coverage, an empty or out-of-range page, the AniList page-depth limit, or adult episodes hidden from an upcoming page.',
+        'Explains count adjustments, season coverage, an empty or out-of-range page, the AniList page-depth limit, or adult episodes hidden from an upcoming page.',
       ),
     totalCount: z
       .number()
@@ -98,7 +99,9 @@ export const animeGetSchedule = tool('anime_get_schedule', {
     page: z.number().int().describe('Current page number.'),
     has_next_page: z
       .boolean()
-      .describe('Whether more pages are available. Drives pagination; stop when false.'),
+      .describe(
+        'Whether the source reports another page. Stop when false or when the notice says the next page is out of reach.',
+      ),
     total_results: z
       .number()
       .int()
@@ -157,8 +160,7 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       reason: 'page_depth_exceeded',
       code: JsonRpcErrorCode.ValidationError,
       when: 'page × per_page reaches past the first 5,000 entries, which AniList refuses to serve',
-      recovery:
-        'AniList serves only the first 5,000 entries of a result list, so page × per_page must stay at or below 5,000. Narrow the criteria so fewer entries match, or request a lower page.',
+      recovery: PAGE_DEPTH_RECOVERY,
       thrownBy: 'service',
     },
   ],
@@ -180,6 +182,8 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       );
     }
 
+    const notices: string[] = [];
+    const appliedSize = pageSize.apply(input.per_page, ctx, notices);
     if (input.mode === 'season') {
       if (!input.season || !input.season_year) {
         throw ctx.fail(
@@ -194,7 +198,7 @@ export const animeGetSchedule = tool('anime_get_schedule', {
         season: input.season,
         seasonYear: input.season_year,
         page: input.page,
-        perPage: input.per_page,
+        perPage: appliedSize,
         includeAdult: input.include_adult,
       });
 
@@ -208,7 +212,6 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       });
       if (total !== null) ctx.enrich.total(total);
 
-      const notices: string[] = [];
       if (page.media.length === 0) {
         notices.push(
           currentPage > 1
@@ -251,13 +254,13 @@ export const animeGetSchedule = tool('anime_get_schedule', {
     }
 
     // upcoming mode
-    const daysAhead = input.days_ahead ?? DEFAULT_DAYS_AHEAD;
+    const daysAhead = upcomingDays.apply(input.days_ahead ?? DEFAULT_DAYS_AHEAD, ctx, notices);
     ctx.log.info('Fetching upcoming episodes', { daysAhead });
 
     const upcoming = await anilist.getUpcomingEpisodes({
       daysAhead,
       page: input.page,
-      perPage: input.per_page,
+      perPage: appliedSize,
     });
 
     const schedules = upcoming.airingSchedules
@@ -266,18 +269,30 @@ export const animeGetSchedule = tool('anime_get_schedule', {
 
     const hidden = upcoming.airingSchedules.length - schedules.length;
     if (schedules.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         hidden > 0
-          ? `All ${hidden} episode(s) on page ${input.page} are adult titles, hidden because include_adult is false.${upcoming.hasNextPage ? ` Continue with page ${input.page + 1}.` : ''}`
+          ? `All ${hidden} episode(s) on page ${input.page} are adult titles, hidden because include_adult is false.`
           : input.page > 1
             ? pastEndNotice(input.page, `the ${daysAhead}-day upcoming window`)
-            : `No upcoming episodes found within ${daysAhead} day(s). Try increasing days_ahead (max 30).`,
+            : `No upcoming episodes found within ${daysAhead} day(s).${daysAhead < 30 ? ' Try increasing days_ahead (max 30).' : ''}`,
       );
     } else if (hidden > 0) {
-      ctx.enrich.notice(
+      notices.push(
         `Omitted ${hidden} upcoming ${hidden === 1 ? 'episode' : 'episodes'} from adult titles on this page. Set include_adult: true to include adult titles.`,
       );
     }
+    if (upcoming.hasNextPage) {
+      notices.push(
+        nextPageOutOfReach({
+          page: input.page,
+          perPage: appliedSize,
+          hasNextPage: upcoming.hasNextPage,
+        })
+          ? PAGE_DEPTH_EDGE_NOTICE
+          : `Continue with page ${input.page + 1}.`,
+      );
+    }
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
 
     return {
       mode: 'upcoming' as const,
@@ -348,17 +363,15 @@ export const animeGetSchedule = tool('anime_get_schedule', {
       }
     }
 
-    // Upcoming pages are filtered for adult titles after the fetch, so their row count
-    // says nothing about the page size.
-    const nextReachable =
-      result.mode === 'season'
-        ? nextPageReachable({
-            page: result.page,
-            hasNextPage: result.has_next_page,
-            rowsOnPage: result.entries.length,
-          })
-        : result.has_next_page;
-    if (nextReachable) {
+    // Upcoming guidance uses the unfiltered page size in the handler.
+    if (
+      result.mode === 'season' &&
+      nextPageReachable({
+        page: result.page,
+        hasNextPage: result.has_next_page,
+        rowsOnPage: result.entries.length,
+      })
+    ) {
       lines.push('', `_More results available (page ${result.page + 1})._`);
     }
 

@@ -101,6 +101,10 @@ mcpTest(
     expect(character?.query).toContain('Character(id: $id)');
     expect(staff?.variables).toEqual({ id: 145879, page: 2, perPage: 25 });
     expect(staff?.query).toContain('Staff(id: $id)');
+    expect(staff?.query).toContain(
+      'characterMedia(page: $page, perPage: $perPage, sort: [POPULARITY_DESC])',
+    );
+    expect(staff?.query).not.toContain('staffMedia(');
   },
 );
 

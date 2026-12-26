@@ -12,6 +12,7 @@ const jikan = /api\.jikan\.moe/;
 const kitsu = /kitsu\.io/;
 const media = {
   id: 154587,
+  staff: { edges: [], pageInfo: { hasNextPage: false } },
   idMal: 52991,
   type: 'ANIME',
   isAdult: false,
@@ -42,7 +43,12 @@ mcpTest(
   'preserves AniList data and reports failed supplements in the media tool',
   async ({ fetchMock }) => {
     fetchMock.route(
-      { match: anilist, respond: Response.json({ data: { Media: media } }) },
+      {
+        match: anilist,
+        respond: Response.json({
+          data: { Media: { ...media, staff: { ...media.staff, pageInfo: { hasNextPage: true } } } },
+        }),
+      },
       { match: jikan, respond: () => new Response(null, { status: 503 }) },
       { match: kitsu, respond: () => new Response(null, { status: 503 }) },
     );
@@ -55,6 +61,17 @@ mcpTest(
     expect(JSON.stringify(result.content)).toContain(
       'Jikan MAL data is unavailable. Kitsu streaming data is unavailable.',
     );
+    expect(result.structuredContent).toMatchObject({
+      staff: [],
+      staff_has_next_page: true,
+      notice: expect.stringContaining('staff_page: 2'),
+    });
+    expect(JSON.stringify(result.content)).toContain('staff_page: 2');
+    const body = await fetchMock.calls[0]!.request.clone().json();
+    expect(body).toMatchObject({
+      query: expect.stringContaining('staff(page: $staffPage, perPage: 25, sort: [RELEVANCE])'),
+      variables: { staffPage: 1 },
+    });
     expect(await readMediaResource(media.id)).toMatchObject({
       mal_score: null,
       streaming_count: 1,

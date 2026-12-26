@@ -7,10 +7,10 @@
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
 | `anime_search_media` | Search anime or manga by title, genre, tag, release year, country, format, or status; broadcast seasons apply only to anime. At least one criterion or a sort other than `SEARCH_MATCH` is required. AniList primary; optional Jikan fallback for title-only queries without AniList matches. | `media_type` (`ANIME`\|`MANGA`), `query`, `genre`, `tag`, `start_year`, `country_of_origin`, `season`, `season_year`, `format`, `status`, `sort`, `page`, `per_page`, `include_adult` | `readOnlyHint: true`, `openWorldHint: true` |
-| `anime_get_media` | Title profile with synopsis, release dates, duration, origin, synonyms, trailer, studios, genres and tags, separate AniList/MAL scores, merged streaming links, images, and direct relations. | `id`, `include_adult`, `full_text` | `readOnlyHint: true`, `idempotentHint: true` |
+| `anime_get_media` | Title profile with synopsis, release dates, duration, origin, synonyms, trailer, studios, staff credits, genres and tags, separate AniList/MAL scores, merged streaming links, images, and direct relations. | `id`, `staff_page` (default 1), `include_adult`, `full_text` | `readOnlyHint: true`, `idempotentHint: true` |
 | `anime_get_relations` | Depth-bounded BFS relation graph with first shortest visible discovery paths, origin, and main/supplementary groups ordered internally by release date. | `id`, `max_depth` (int, 1–4), `include_adult` | `readOnlyHint: true`, `idempotentHint: true` |
 | `anime_get_schedule` | Airing schedule for a season or upcoming episode window. `season` mode: titles that premiered in the given season/year, with an exact count only on the final page. `upcoming` mode: scheduled episodes within a date window, with UTC timestamp and countdown. Each mode rejects the other mode's fields. | `mode` (`season`\|`upcoming`), `season` (`WINTER`\|`SPRING`\|`SUMMER`\|`FALL`) and `season_year` (season mode), `days_ahead` (upcoming mode, 1–30, 7 when omitted), `page`, `per_page` (max 50), `include_adult` | `readOnlyHint: true`, `openWorldHint: true` |
-| `anime_find_characters` | Cast for a title, or a character/staff member's appearances by name or exact person ID. Name modes preserve the singleton selection and show other first-page matches. Character and staff biographies support complete retrieval. | exactly one of media `id`, `character_name`, `character_id`, `voice_actor_name`, `voice_actor_id`; `language` (media cast only), `page`, `per_page` (default 10, max 25), `include_adult`, `full_text` | `readOnlyHint: true`, `openWorldHint: true` |
+| `anime_find_characters` | Cast for a title, character appearances, or staff voice and production credits by name or exact person ID. Name modes preserve the singleton selection and show other first-page matches. Character and staff biographies support complete retrieval. | exactly one of media `id`, `character_name`, `character_id`, `voice_actor_name`, `voice_actor_id`; `language` (media cast only), `credit_type` (staff only), `page`, `per_page` (default 10, max 25), `include_adult`, `full_text` | `readOnlyHint: true`, `openWorldHint: true` |
 | `anime_get_recommendations` | Source-specific AniList or Jikan recommendations with separate ratings, vote counts, adult flags and Jikan availability. Optionally echoes liked aspects. | `id`, `source`, `liked_aspects`, `page`, `per_page`, `include_adult` | `readOnlyHint: true`, `idempotentHint: true` |
 | `anime_get_rankings` | Top, trending, or seasonal rankings. Filterable by genre, tag, and format. `top` returns all-time by score; `trending` returns current week; `seasonal` returns the current or specified season sorted by popularity. | `mode` (`top`\|`trending`\|`seasonal`), `media_type` (`ANIME`\|`MANGA`), `format` (AniList MediaFormat enum), `genre`, `tag`, `season` (`WINTER`\|`SPRING`\|`SUMMER`\|`FALL`) and `season_year` (together or neither in `seasonal`; filters in `top`/`trending`), `page`, `per_page` (max 50), `include_adult` | `readOnlyHint: true`, `openWorldHint: true` |
 | `anime_get_studio` | Studio credits by name or AniList studio ID, optionally main credits only. Distinct titles within each page, sortable by year, popularity or score. | exactly one of `name`, `id`; `main_only`, `include_adult`, `sort` (`POPULARITY_DESC`\|`SCORE_DESC`\|`START_DATE_DESC`\|`START_DATE`), `page`, `per_page` (max 25) | `readOnlyHint: true`, `idempotentHint: true` (when `id` provided) |
@@ -28,7 +28,9 @@
 | `anime_find_characters` | `not_found` | `NotFound` | The character or staff name/ID does not resolve on AniList |
 | `anime_find_characters` | `media_not_found` | `NotFound` | AniList has no media record for the requested `id` |
 | `anime_find_characters` | `missing_identifier` | `ValidationError` | None of the five media/person identifiers provided; blank names are absent |
-| `anime_find_characters` | `conflicting_inputs` | `ValidationError` | Multiple identifiers, or `language` without media `id`; fails before any AniList call |
+| `anime_find_characters` | `conflicting_inputs` | `ValidationError` | Multiple identifiers, `language` outside a cast lookup, or `credit_type` outside a staff lookup. Rejected before querying AniList. |
+| `anime_find_characters` | `credits_unavailable` | `ServiceUnavailable` | The staff page cannot establish the requested credits or continuation. Retry the lookup. |
+| `anime_find_characters`, `anime_get_studio`, `anime_get_recommendations` | `page_depth_exceeded` | `ValidationError` | AniList refuses a page past its first 5,000 entries at the applied page size. Jikan recommendations page locally. |
 | `anime_get_studio` | `missing_identifier` | `ValidationError` | Neither `id` nor a non-blank `name` provided |
 | `anime_get_studio` | `conflicting_inputs` | `ValidationError` | Both `id` and a non-blank `name` provided; fails before any AniList call |
 | `anime_get_studio` | `not_found` | `NotFound` | Neither name search nor ID lookup returns a result on AniList |
@@ -73,7 +75,7 @@ Multi-source anime and manga server for fans who care about the details. The wor
 - Full detail view including dual scores (AniList + MAL side by side — never blended)
 - Franchise relation graph with depth-bounded BFS and release dates within each group
 - Seasonal airing schedule and upcoming episode countdown
-- Characters + voice actors, bidirectionally (title → cast, VA → roles)
+- Cast and production credits in both directions, from title to staff and from person to roles
 - Source-specific recommendations from AniList or Jikan, with separate ratings and votes
 - Top/trending rankings for anime/manga, with broadcast-season rankings and season/year filters restricted to anime
 - Studio filmography by name or ID
@@ -100,9 +102,9 @@ Multi-source anime and manga server for fans who care about the details. The wor
 
 | Env Var | Required | Description |
 |:--------|:---------|:------------|
-| *(none)* | — | All three sources are keyless; no API credentials required. |
+| `ANIME_CLAMP_LIMITS` | No | Defaults to `true`. Set `false` to restore strict count maxima in the advertised schema and runtime validation. |
 
-No `server-config.ts` needed — zero required env vars. Rate limit handling is service-layer behavior, not config.
+All three sources are keyless. The server validates the clamp setting at startup. Rate limiting stays in the service layer.
 
 ---
 
@@ -135,7 +137,7 @@ No `server-config.ts` needed — zero required env vars. Rate limit handling is 
 | AiringSchedule | single-item get, list-by-time-window | `AiringSchedule(airingAt_greater, airingAt_lesser)` |
 | Studio | get-by-id, search-by-name (via Page), get-filmography | `Studio(id)`, `Page.studios(search)` |
 | Character | get characters for media with VA | `Media.characters(page, perPage)` → edges → `voiceActors(language)` |
-| Staff | get VA roles across media | `Staff(id)` → `characterMedia(page, perPage)` |
+| Staff | title credits and staff filmographies | `Media.staff` → `Staff(id)` → `staffMedia` for production or `characterMedia` for voice work |
 | Recommendation | get recs for media | `Media.recommendations(page, perPage)` → `nodes { rating, mediaRecommendation }` |
 
 **Key AniList quirks found during probing:**
@@ -189,7 +191,7 @@ No `server-config.ts` needed — zero required env vars. Rate limit handling is 
 
 | # | Call | Service | Purpose | Failure mode |
 |:--|:-----|:--------|:--------|:-------------|
-| 1 | AniList `Media(id)` query | AniList | Full media detail: title, synopsis, format, episodes/chapters, status, season, studios, genres+tags, score, relations, `idMal`, `externalLinks` | Throws `not_found` if entity absent |
+| 1 | AniList `Media(id)` query | AniList | Full media detail: title, synopsis, format, episodes/chapters, status, season, studios, paged staff credits, genres+tags, score, relations, `idMal`, `externalLinks` | Throws `not_found` if entity absent |
 | 2 | Jikan `/{media_type}/{idMal}/full` | Jikan | MAL score (`score`, `scored_by`, `rank`, `popularity`); route: `/anime/{id}/full` for ANIME, `/manga/{id}/full` for MANGA | `Promise.allSettled` — MAL scores set to `null` on failure |
 | 3 | Kitsu mapping + streaming (ANIME only) | Kitsu | Streaming links with sub/dub language flags via `/anime/{kitsuId}?include=streamingLinks`; **skip entirely when `media_type: MANGA`** | Failed Kitsu reads leave enabled AniList links available and produce an unavailable-supplement notice |
 
@@ -205,18 +207,18 @@ Calls 2 and 3 run in parallel via `Promise.allSettled`, each under one five-seco
 
 **BFS paths and ordering:** Admit only entries within `max_depth`; boundary entries are returned without fetching their relations. The first BFS discovery supplies `depth`, nullable `parent_id`, nullable `relation_to_parent`, and root-to-entry `path`. Cycles/shared descendants return once. `relation_to_root` describes only a direct root edge and is null for root/deeper entries. `depth_reached` is the largest returned depth, zero for an isolated root. Entries with equal dates retain BFS discovery order. Unknown date components follow known ones for the same prefix.
 
-### `anime_find_characters` — bidirectional character/VA lookup
+### `anime_find_characters` — cast, appearances and staff credits
 
 **Mode A: by media ID**
 | # | Call | Purpose |
 |:--|:-----|:--------|
 | 1 | AniList `Media.characters` | Characters for the title with VA by language |
 
-**Mode B: by character or VA name/ID**
+**Mode B: by character or staff name/ID**
 | # | Call | Purpose |
 |:--|:-----|:--------|
 | 1 | AniList `Character(search/id)` or `Staff(search/id)` | Preserve singleton name selection or select the exact person |
-| 2 | AniList `Character.media` or `Staff.characterMedia` | Roles across titles |
+| 2 | `Character.media`, `Staff.characterMedia` or `Staff.staffMedia` in the same query | Character appearances, voice roles or production credits, respectively |
 
 Name modes additionally query the first `Page.characters` or `Page.staff` page with the caller's `per_page`. Suggestions exclude the selected person and expose their own continuation/availability, independent of role pagination. A failed suggestion read leaves the selected hit intact; caller cancellation still terminates the call. Exact-ID lookups need no suggestions.
 
@@ -255,6 +257,10 @@ One 50-second operation budget includes source lookup, service retries, pacing, 
 
 **No `anime_get_character` / `anime_get_va` as separate tools.** `anime_find_characters` handles title-to-cast and person-to-roles through one selector. Exact character and staff IDs avoid ambiguous name matches without adding separate tools.
 
+**Preserve credit identity.** Only the media detail tool requests `Media.staff`, in pages of 25 sorted by relevance. Resource reads and graph traversal do not need that connection. Use each `staff_id` as the existing `voice_actor_id` selector. A person can hold several production roles on one title, so `credit_type: "production"` preserves each AniList edge in `voice_actor.production_credits`. The voice-only `roles` array stays empty in that mode. Filtering out adult titles counts hidden credits and preserves upstream continuation.
+
+**Apply count limits before paging.** Clamp `per_page` at 50 for search, schedule and rankings or 25 for character and staff lookups, recommendations and studios. Limit `days_ahead` to 30 and `max_depth` to 4. Compute offsets, ranks and continuation from the applied size so callers can follow a clamped page without skipping rows. Combine every adjustment with the existing notice. A result window constrains the requested page and cannot be resolved by moving the caller to a different page.
+
 **Kitsu ID resolution via mappings endpoint, not search.** When AniList's `idMal` is available, use Kitsu's `/mappings?filter[externalSite]=myanimelist/anime&filter[externalId]={idMal}` to resolve the Kitsu ID directly, avoiding a text search that might match the wrong title. Confirmed live: Kitsu 7442 maps to MAL 16498 via `externalSite: "myanimelist/anime"`.
 
 **AniList recommendations field is `nodes`, not `edges`.** Live probe confirmed: `Media.recommendations(page, perPage) { nodes { rating, mediaRecommendation {...} } }` — querying `edges.rating` returns HTTP 200 with a 400 error body. Service must use `nodes`.
@@ -273,9 +279,9 @@ One 50-second operation budget includes source lookup, service retries, pacing, 
 
 **Supplement failure does not establish missing data.** Jikan may return a 500 UpstreamException for an invalid MAL ID. Services preserve that HTTP failure; optional callers report unavailable data and keep the AniList answer. An empty mapping or successful empty response is a separate no-data result. The title-search fallback shares one five-second deadline across Jikan search and AniList resolution, with no retries.
 
-**Bounded summaries with complete retrieval.** Media and character tools expose `full_text` (default false), echoed in domain output. Default descriptions retain the first 500 normalized source characters plus ellipsis, media tag/relation details retain five items, and staff role details retain twenty. Exact omitted character/item counts point to the same input with `full_text: true`, which renders complete domain JSON without advancing pagination. Enrichment stays in its existing trailing block. Provider strings are escaped only at rendering, after preview slicing; JSON backticks use Unicode escapes so provider text cannot close the fence. Structured terminal values stay canonical. The default tag summary hides spoiler/adult tags, while the first five tag details and full retrieval retain their flags.
+**Bounded summaries with complete retrieval.** Media and character tools expose `full_text` (default false), echoed in domain output. Default descriptions retain the first 500 normalized source characters plus ellipsis, media tag/relation details retain five items, and voice role details retain twenty. Production credits render in full for the selected page. Exact omitted character/item counts point to the same input with `full_text: true`, which renders complete domain JSON without advancing pagination. Enrichment stays in its existing trailing block. Provider strings are escaped only at rendering, after preview slicing; JSON backticks use Unicode escapes so provider text cannot close the fence. Structured terminal values stay canonical. The default tag summary hides spoiler/adult tags, while the first five tag details and full retrieval retain their flags.
 
-**Character appearances are edge-owned.** Character-name queries select only `media.edges`, pairing each node with its role and nullable actor list. `voice_actor_data_available` is false for null provider lists and true for populated or genuinely empty lists, so unavailable actors are not presented as a known empty cast. Page/per-page and upstream `hasNextPage` stay unchanged.
+**Character appearances are edge-owned.** Character-name queries select only `media.edges`, pairing each node with its role and nullable actor list. `voice_actor_data_available` is false for null provider lists and true for populated or genuinely empty lists, so unavailable actors are not presented as a known empty cast. Page/per-page and upstream `hasNextPage` stay unchanged. An identity-only row on an empty or fully filtered page carries `role: "UNKNOWN"` because no visible appearance establishes a role.
 
 **Input boundaries reflect upstream contracts.** AniList media, studio, character and staff ID inputs require positive integers at most 2147483647. Optional enums accept only exact `""` as an absent form value; whitespace and unsupported strings remain invalid. Search sort drops blank items before criterion checks and retains omitted-sort behavior when none remain; studio blank sort uses `POPULARITY_DESC`. Required mode/media-type values remain required. MANGA seasonal mode and meaningful season/year search or ranking filters fail locally as `anime_only_season`.
 

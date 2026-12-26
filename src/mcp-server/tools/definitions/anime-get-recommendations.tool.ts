@@ -11,8 +11,21 @@ import {
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
 import * as anilist from '@/services/anilist/anilist-service.js';
+import {
+  nextPageOutOfReach,
+  PAGE_DEPTH_EDGE_NOTICE,
+  PAGE_DEPTH_RECOVERY,
+} from '@/services/anilist/pagination.js';
 import type { RecommendationNode } from '@/services/anilist/types.js';
 import * as jikan from '@/services/jikan/jikan-service.js';
+import { countLimit } from '../count-limit.js';
+
+const pageSize = countLimit(
+  'anime_get_recommendations',
+  'per_page',
+  25,
+  'Recommendations per AniList page or Jikan candidates per local page before adult or unresolved entries are omitted.',
+);
 
 export const animeGetRecommendations = tool('anime_get_recommendations', {
   description:
@@ -49,17 +62,9 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
       .min(1)
       .default(1)
       .describe(
-        '1-based page number within the selected source; Jikan pages its supplied list locally.',
+        '1-based page number within the selected source. For AniList, page × applied per_page cannot exceed 5,000. Jikan pages its supplied list locally.',
       ),
-    per_page: z
-      .number()
-      .int()
-      .min(1)
-      .max(25)
-      .default(25)
-      .describe(
-        'Recommendations per AniList page or Jikan candidates per local page before adult/unresolved omissions. Maximum 25.',
-      ),
+    per_page: pageSize.withDefault(25),
   }),
 
   enrichment: {
@@ -82,7 +87,7 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
     notice: z
       .string()
       .optional()
-      .describe('Next-page guidance and count of identified adult entries omitted from this page.'),
+      .describe('Page size adjustments, next-page guidance and count of omitted adult entries.'),
   },
 
   output: z.object({
@@ -99,7 +104,7 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
     has_next_page: z
       .boolean()
       .describe(
-        'Whether the selected source has another page. Jikan follows candidate slicing even when selected candidates do not resolve.',
+        'Whether the selected source reports another page. Check the notice for the AniList window limit. Jikan follows candidate slicing even when selected candidates do not resolve.',
       ),
     recommendations: z
       .array(
@@ -146,6 +151,13 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
 
   errors: [
     {
+      reason: 'page_depth_exceeded',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'AniList refuses a page beyond the first 5,000 recommendations.',
+      recovery: PAGE_DEPTH_RECOVERY,
+      thrownBy: 'service',
+    },
+    {
       reason: 'adult_content',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The source title is adult content and include_adult is false',
@@ -182,6 +194,8 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
   ],
 
   handler(input, ctx) {
+    const notices: string[] = [];
+    const perPage = pageSize.apply(input.per_page, ctx, notices);
     ctx.log.info('Fetching recommendations', { id: input.id });
     // One budget includes source lookup, retries, pacing, resolution and optional annotations.
     return withRetry(
@@ -202,7 +216,7 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
           const recommendations = await anilist.getRecommendations({
             mediaId: input.id,
             page: input.page,
-            perPage: input.per_page,
+            perPage,
             signal,
           });
           nodes = recommendations.nodes;
@@ -255,8 +269,8 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
           const candidates = [...jikanVoteMap].sort(
             ([idA, votesA], [idB, votesB]) => votesB - votesA || idA - idB,
           );
-          const offset = (input.page - 1) * input.per_page;
-          const selected = candidates.slice(offset, offset + input.per_page);
+          const offset = (input.page - 1) * perPage;
+          const selected = candidates.slice(offset, offset + perPage);
           hasNextPage = offset + selected.length < candidates.length;
           if (selected.length) {
             try {
@@ -329,21 +343,25 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
         if (input.source === 'anilist')
           merged.sort((a, b) => (b.anilist_rating ?? 0) - (a.anilist_rating ?? 0));
 
-        const notices: string[] = [];
         if (omittedAdultCount)
           notices.push(
             `Omitted ${omittedAdultCount} adult recommendation ${omittedAdultCount === 1 ? 'entry' : 'entries'}. Set include_adult: true to include adult titles.`,
           );
         if (hasNextPage) {
-          const guidance = `More recommendations are available. Call anime_get_recommendations with page ${input.page + 1}, source ${input.source}, the same id, and the same per_page${input.include_adult ? ', retaining include_adult: true,' : ''} to continue.`;
+          const guidance =
+            input.source === 'anilist' &&
+            nextPageOutOfReach({ page: input.page, perPage, hasNextPage })
+              ? PAGE_DEPTH_EDGE_NOTICE
+              : `More recommendations are available. Call anime_get_recommendations with page ${input.page + 1}, source ${input.source}, the same id, and the same per_page${input.include_adult ? ', retaining include_adult: true,' : ''} to continue.`;
+          notices.push(guidance);
           ctx.enrich.truncated({
             shown: merged.length,
-            cap: input.per_page,
-            guidance,
+            cap: perPage,
+            guidance: notices.join(' '),
           });
-          notices.push(guidance);
+        } else if (notices.length) {
+          ctx.enrich.notice(notices.join(' '));
         }
-        if (notices.length) ctx.enrich.notice(notices.join(' '));
 
         return {
           source: input.source,
@@ -394,13 +412,6 @@ export const animeGetRecommendations = tool('anime_get_recommendations', {
       lines.push(
         `**${text(title)}** (${text(rec.title ?? '?')}) [AL:${rec.id}${rec.id_mal !== null ? `/MAL:${rec.id_mal}` : ''}] type:${text(rec.type ?? 'N/A')}${fmt}${score}${alRating}${jVotes} _(${sources})_`,
         `  status: ${text(rec.status ?? 'N/A')} | is_adult: ${rec.is_adult} | cover: ${rec.cover_image_url ? markdownImage('cover', rec.cover_image_url) : 'none'}`,
-      );
-    }
-
-    if (result.has_next_page) {
-      lines.push(
-        '',
-        `_More ${result.source} recommendation candidates are available; continue with the next page and the same source._`,
       );
     }
 

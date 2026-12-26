@@ -21,6 +21,7 @@ import * as jikan from '@/services/jikan/jikan-service.js';
 import * as kitsu from '@/services/kitsu/kitsu-service.js';
 
 const mockDetail: MediaDetail = {
+  staff: { edges: [], pageInfo: { hasNextPage: false } },
   id: 11757,
   idMal: 9253,
   countryOfOrigin: 'JP',
@@ -153,6 +154,68 @@ describe('animeGetMedia', () => {
     vi.resetAllMocks();
   });
 
+  it('keeps ordered credits, partial names and missing roles on both surfaces', async () => {
+    const node = { id: 146110, name: { full: 'A *Name*', native: null } };
+    vi.mocked(anilist.getMediaById).mockResolvedValue({
+      ...mockDetail,
+      idMal: null,
+      staff: {
+        pageInfo: { hasNextPage: false },
+        edges: [
+          { node, role: 'Music' },
+          { node, role: 'Lyrics' },
+          { node: { id: 42, name: null }, role: null },
+          { node: null, role: 'Art' },
+        ],
+      },
+    });
+    const staff = [
+      { staff_id: 146110, name: 'A *Name*', name_native: null, role: 'Music' },
+      { staff_id: 146110, name: 'A *Name*', name_native: null, role: 'Lyrics' },
+      { staff_id: 42, name: null, name_native: null, role: null },
+      { staff_id: null, name: null, name_native: null, role: 'Art' },
+    ];
+    const summary = await runToolContract(animeGetMedia, { id: 11757, staff_page: 2 });
+    expect(summary.structuredContent).toMatchObject({ staff, staff_has_next_page: false });
+    expect(anilist.getMediaById).toHaveBeenCalledWith(11757, true, expect.any(AbortSignal), 2);
+    const block = summary.content[0];
+    if (block?.type !== 'text') throw new Error('Expected summary');
+    expect(block.text).toContain(escapeProviderText(node.name.full));
+    expect(block.text).toMatch(/staff_id:146110.*Music[\s\S]*staff_id:146110.*Lyrics/);
+    expect(block.text).toContain('role:unknown');
+    const full = await runToolContract(animeGetMedia, { id: 11757, full_text: true });
+    const json = full.content[0];
+    if (json?.type !== 'text') throw new Error('Expected JSON');
+    expect(JSON.parse(json.text.slice(8, -4))).toMatchObject({ staff, staff_has_next_page: false });
+  });
+
+  it('distinguishes unavailable staff, a known empty page, and the paging boundary', async () => {
+    for (const staff of [null, { edges: null, pageInfo: null }]) {
+      vi.mocked(anilist.getMediaById).mockResolvedValue({ ...mockDetail, staff });
+      const result = await runToolContract(animeGetMedia, { id: 11757 });
+      expect(result.structuredContent).toMatchObject({ staff: null, staff_has_next_page: null });
+      expect(JSON.stringify(result.content)).toContain('staff: unavailable');
+    }
+    vi.mocked(anilist.getMediaById).mockResolvedValue(mockDetail);
+    const pastEnd = await runToolContract(animeGetMedia, { id: 11757, staff_page: 200 });
+    expect(pastEnd.structuredContent).toMatchObject({ staff: [], staff_has_next_page: false });
+    expect(JSON.stringify(pastEnd.content)).toContain('staff: none on this page');
+    vi.mocked(anilist.getMediaById).mockResolvedValue({
+      ...mockDetail,
+      staff: { edges: [], pageInfo: { hasNextPage: true } },
+    });
+    const edge = await runToolContract(animeGetMedia, { id: 11757, staff_page: 200 });
+    expect(edge.structuredContent).toMatchObject({
+      staff_has_next_page: true,
+      notice: expect.stringContaining('5,000'),
+    });
+    expect(JSON.stringify(edge.content)).not.toContain('staff_page: 201');
+    for (const staff_page of [0, 1.5, 201]) {
+      expect((await runToolContract(animeGetMedia, { id: 11757, staff_page })).isError).toBe(true);
+    }
+    expect(anilist.getMediaById).toHaveBeenCalledTimes(4);
+  });
+
   it('rejects an adult root with recovery before supplements and allows opt-in', async () => {
     vi.mocked(anilist.getMediaById).mockResolvedValue({ ...mockDetail, isAdult: true });
     const blocked = await runToolContract(animeGetMedia, { id: 11757 });
@@ -173,6 +236,7 @@ describe('animeGetMedia', () => {
       11757,
       true,
       expect.any(AbortSignal),
+      1,
     );
     expect(jikan.getMediaFull).not.toHaveBeenCalled();
     expect(kitsu.getAnimeStreamingByMalId).not.toHaveBeenCalled();

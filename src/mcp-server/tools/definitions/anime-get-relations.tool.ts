@@ -9,6 +9,14 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownImage, escapeMarkdownInline as text } from '@cyanheads/mcp-ts-core/utils';
 import * as anilist from '@/services/anilist/anilist-service.js';
 import type { MediaRelationEdge, MediaRelationType } from '@/services/anilist/types.js';
+import { countLimit } from '../count-limit.js';
+
+const traversalDepth = countLimit(
+  'anime_get_relations',
+  'max_depth',
+  4,
+  'Maximum hops from the root entry. Defaults to 2. Deeper traversal makes more AniList requests. Use 3–4 only for large franchises.',
+);
 
 const SUPPLEMENTARY_TYPES = new Set([
   'SIDE_STORY',
@@ -37,16 +45,7 @@ export const animeGetRelations = tool('anime_get_relations', {
       .boolean()
       .default(false)
       .describe('Include adult roots and related titles. Default false.'),
-    max_depth: z
-      .number()
-      .int()
-      .min(1)
-      .max(4)
-      .default(2)
-      .describe(
-        'Maximum hops to traverse from the root entry. Default 2. Maximum 4. ' +
-          'Deeper traversal makes more AniList requests — use 3–4 only for large franchises.',
-      ),
+    max_depth: traversalDepth.withDefault(2),
   }),
 
   output: z.object({
@@ -119,7 +118,7 @@ export const animeGetRelations = tool('anime_get_relations', {
     notice: z
       .string()
       .optional()
-      .describe('Count of identified adult titles omitted from traversal.'),
+      .describe('Traversal depth adjustments and counts of omitted adult titles.'),
     totalCount: z
       .number()
       .int()
@@ -142,7 +141,9 @@ export const animeGetRelations = tool('anime_get_relations', {
   ],
 
   async handler(input, ctx) {
-    ctx.log.info('Walking franchise relations', { id: input.id, maxDepth: input.max_depth });
+    const notices: string[] = [];
+    const maxDepth = traversalDepth.apply(input.max_depth, ctx, notices);
+    ctx.log.info('Walking franchise relations', { id: input.id, maxDepth });
     const rootMedia = await anilist.getMediaById(input.id, true, ctx.signal);
     if (!rootMedia) throw ctx.fail('not_found', `No media found with AniList ID ${input.id}`);
     if (rootMedia.isAdult && !input.include_adult) {
@@ -201,7 +202,7 @@ export const animeGetRelations = tool('anime_get_relations', {
           path,
         });
         maxDepthReached = Math.max(maxDepthReached, depth);
-        if (depth < input.max_depth) {
+        if (depth < maxDepth) {
           toVisit.push({ id: childId, depth, path });
         }
       }
@@ -211,10 +212,11 @@ export const animeGetRelations = tool('anime_get_relations', {
     const entries = Array.from(visited.values());
     ctx.enrich.total(visited.size);
     if (omittedAdultIds.size) {
-      ctx.enrich.notice(
+      notices.push(
         `Omitted ${omittedAdultIds.size} adult relation ${omittedAdultIds.size === 1 ? 'entry' : 'entries'}. Set include_adult: true to include adult titles.`,
       );
     }
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
     entries.sort((a, b) => {
       const category =
         Number(SUPPLEMENTARY_TYPES.has(a.relationType ?? '')) -

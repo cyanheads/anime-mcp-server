@@ -42,7 +42,10 @@ export function pastEndNotice(page: number, list: string): string {
 }
 
 /** AniList serves only this many leading entries of any `Page` list. */
-const PAGE_DEPTH_LIMIT = 5000;
+export const PAGE_DEPTH_LIMIT = 5000;
+
+/** Fixed size of the production staff page embedded in a media detail. */
+export const STAFF_PAGE_SIZE = 25;
 
 /**
  * True on the last page AniList serves while it still reports `hasNextPage`: the
